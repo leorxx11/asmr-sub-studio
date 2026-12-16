@@ -472,7 +472,11 @@ const app = createApp({
           formats: [...tlForm.formats],
         });
         toast(
-          `已批量提交 ${res.count} 个${mode === "split" ? "分轨" : "一条龙"}任务，按顺序自动执行`,
+          mode === "split"
+            ? `已提交 ${res.count} 部作品批量分轨`
+            : tlForm.engine === "sakura_local"
+            ? `已提交 ${res.count} 部作品（分阶段批跑：分轨 → 集中转录 → Sakura 翻译）`
+            : `已提交 ${res.count} 部作品（全部分轨 → 转录与云端 API 异步并行翻译）`,
           "ok"
         );
         // Remove submitted items from the draft batch list
@@ -1147,6 +1151,7 @@ const app = createApp({
           rec.total = p.total ?? rec.total;
           rec.percent = p.percent ?? rec.percent;
           rec.eta_s = p.eta_s ?? rec.eta_s;
+          if (p.elapsed_s !== undefined) rec.elapsed_s = p.elapsed_s;
           if (p.detail !== undefined) rec.detail = p.detail;
           if (p.stage) rec.stage = p.stage;
           if (p.stage_index) rec.stage_index = p.stage_index;
@@ -1288,7 +1293,7 @@ const app = createApp({
     // Command Palette Actions & Global Keyboard Shortcuts
     // =========================================================================
     const commands = computed(() => [
-      { id: "v-pipeline", label: "前往：一条龙 / 分轨工作台", icon: "Layers", hint: "1", keywords: "split pipeline chapter 分轨 一条龙", action: () => switchView("pipeline") },
+      { id: "v-pipeline", label: "前往：工作台", icon: "Layers", hint: "1", keywords: "split pipeline chapter workspace 工作台 分轨", action: () => switchView("pipeline") },
       { id: "v-transcribe", label: "前往：音视频转录", icon: "AudioLines", hint: "2", keywords: "transcribe whisper chickenrice 转录", action: () => switchView("transcribe") },
       { id: "v-translate", label: "前往：AI 字幕翻译", icon: "Languages", hint: "3", keywords: "translate deepseek sakura 翻译", action: () => switchView("translate") },
       { id: "v-tools", label: "前往：字幕拆合工具", icon: "Scissors", hint: "4", keywords: "merge split subtitle 合并 拆字幕", action: () => switchView("tools") },

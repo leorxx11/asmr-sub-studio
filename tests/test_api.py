@@ -174,3 +174,230 @@ def test_batch_probe_and_cancel_queued_endpoint(monkeypatch, tmp_path: Path):
     r_cancel = client.post("/api/tasks/cancel-queued")
     assert r_cancel.status_code == 200
     assert r_cancel.json()["cancelled_count"] == 0
+
+
+def test_batch_pipeline_cloud_api_async_overlap_and_clean_title(monkeypatch, tmp_path: Path):
+    """Verify Cloud API mode overlaps transcription (GPU) and translation (API) across tracks."""
+    import threading
+    import time
+
+    from asmr_sub_studio import app as app_mod
+
+    monkeypatch.setenv("ASMR_STUDIO_DATA_DIR", str(tmp_path / "data"))
+    fake_ffmpeg = tmp_path / "ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"exe")
+    monkeypatch.setenv("FFMPEG_PATH", str(fake_ffmpeg))
+
+    w1 = tmp_path / "RJ100001.m4a"
+    w2 = tmp_path / "RJ100002.m4a"
+    w1.write_bytes(b"audio1")
+    w2.write_bytes(b"audio2")
+
+    # Mock FFmpeg split to create 1 audio file + chapters.json per work
+    def fake_split(media_path, chapters, out_dir, **_kwargs):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_audio = out_dir / f"01_{media_path.stem}.m4a"
+        out_audio.write_bytes(b"track")
+        manifest = out_dir / "chapters.json"
+        manifest.write_text('{"chapters": []}', encoding="utf-8")
+        return [out_audio], manifest
+
+    monkeypatch.setattr(app_mod, "split_media_by_chapters", fake_split)
+
+    track1_translated = threading.Event()
+    transcriber_calls: list[list[Path]] = []
+
+    class FakeOverlapBackend:
+        def run(self, req, log_cb, stop_event, progress_cb=None, file_done_cb=None):
+            transcriber_calls.append(list(req.inputs))
+            # Emit track 1 immediately
+            srt1 = req.inputs[0] / "01_RJ100001.srt"
+            srt1.write_text("1\n00:00:00,000 --> 00:00:02,000\nおはよう\n", encoding="utf-8")
+            if file_done_cb:
+                file_done_cb(srt1)
+            # Wait here until background DeepSeek thread translates track 1 BEFORE track 2 finishes!
+            assert track1_translated.wait(timeout=4.0), "Async translation did not overlap with transcription!"
+            srt2 = req.inputs[1] / "01_RJ100002.srt"
+            srt2.write_text("1\n00:00:00,000 --> 00:00:02,000\nおやすみ\n", encoding="utf-8")
+            if file_done_cb:
+                file_done_cb(srt2)
+            return [srt1, srt2]
+
+    monkeypatch.setattr(app_mod, "get_transcriber_backend", lambda _name: FakeOverlapBackend())
+
+    class FakeTranslator:
+        def __init__(self, **kwargs):
+            self.usage_stats = {"api_calls": 2, "prompt_tokens": 100, "cache_hit_tokens": 80, "completion_tokens": 20, "reasoning_tokens": 0, "total_tokens": 120}
+
+        def translate_file(self, input_path, output_base, **_kwargs):
+            vtt = Path(f"{output_base}.vtt")
+            vtt.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n译文\n", encoding="utf-8")
+            if "RJ100001" in input_path.name:
+                track1_translated.set()
+            return [vtt]
+
+        def format_usage_summary(self):
+            return " (mock usage)"
+
+    monkeypatch.setattr(app_mod, "SubtitleTranslator", FakeTranslator)
+
+    client = TestClient(create_app())
+    r = client.post(
+        "/api/pipeline/batch",
+        json={
+            "mode": "pipeline",
+            "translate_engine": "deepseek",
+            "new_api_key": "sk-test-key",
+            "items": [
+                {
+                    "source_path": str(w1),
+                    "output_dir": str(tmp_path / "out" / "RJ100001"),
+                    "chapters": [{"index": 1, "start_ms": 0, "end_ms": 2000, "title": "t1"}],
+                },
+                {
+                    "source_path": str(w2),
+                    "output_dir": str(tmp_path / "out" / "RJ100002"),
+                    "chapters": [{"index": 1, "start_ms": 0, "end_ms": 2000, "title": "t2"}],
+                },
+            ],
+        },
+    )
+    assert r.status_code == 200
+    tid = r.json()["task_ids"][0]
+
+    deadline = time.time() + 5.0
+    snap = {}
+    while time.time() < deadline:
+        snap = client.get(f"/api/tasks/{tid}").json()
+        if snap["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert snap["status"] == "completed", snap
+    assert "一条龙" not in snap["title"]
+    assert "RJ100001 等 2 部作品" == snap["title"]
+    assert len(transcriber_calls) == 1  # Whisper loaded ONCE for both works!
+    assert len(snap["outputs"]) == 2
+    # Intermediate .srt cleaned up after .vtt written
+    assert not (tmp_path / "out" / "RJ100001" / "01_RJ100001.srt").exists()
+    assert (tmp_path / "out" / "RJ100001" / "01_RJ100001.vtt").exists()
+    assert (tmp_path / "out" / "RJ100002" / "01_RJ100002.vtt").exists()
+
+
+def test_batch_pipeline_local_sakura_runs_strictly_staged(monkeypatch, tmp_path: Path):
+    """Verify local Sakura waits until ALL works finish transcription, then starts llama-server ONCE."""
+    import time
+
+    from asmr_sub_studio import app as app_mod
+
+    monkeypatch.setenv("ASMR_STUDIO_DATA_DIR", str(tmp_path / "data"))
+    fake_ffmpeg = tmp_path / "ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"exe")
+    monkeypatch.setenv("FFMPEG_PATH", str(fake_ffmpeg))
+
+    w1 = tmp_path / "RJ200001.m4a"
+    w2 = tmp_path / "RJ200002.m4a"
+    w1.write_bytes(b"audio1")
+    w2.write_bytes(b"audio2")
+
+    events: list[str] = []
+
+    def fake_split(media_path, chapters, out_dir, **_kwargs):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_audio = out_dir / f"01_{media_path.stem}.m4a"
+        out_audio.write_bytes(b"track")
+        manifest = out_dir / "chapters.json"
+        manifest.write_text('{"chapters": []}', encoding="utf-8")
+        events.append(f"split:{media_path.stem}")
+        return [out_audio], manifest
+
+    monkeypatch.setattr(app_mod, "split_media_by_chapters", fake_split)
+
+    class FakeBackend:
+        def run(self, req, log_cb, stop_event, progress_cb=None, file_done_cb=None):
+            events.append("transcribe_start")
+            out = []
+            for d in req.inputs:
+                srt = d / f"01_{d.name}.srt"
+                srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nテスト\n", encoding="utf-8")
+                out.append(srt)
+            events.append("transcribe_end")
+            return out
+
+    monkeypatch.setattr(app_mod, "get_transcriber_backend", lambda _name: FakeBackend())
+
+    class FakeLlama:
+        def __init__(self):
+            self.port = 8080
+            self.process = None
+
+        @property
+        def base_url(self):
+            return "http://127.0.0.1:8080/v1"
+
+        def ensure_started(self, **_kwargs):
+            events.append("llama_start")
+            return True
+
+        def stop(self):
+            events.append("llama_stop")
+
+    monkeypatch.setattr(app_mod, "LlamaServerManager", FakeLlama)
+
+    class FakeTranslator:
+        def __init__(self, **kwargs):
+            self.usage_stats = {}
+
+        def translate_file(self, input_path, output_base, **_kwargs):
+            events.append(f"translate:{input_path.stem}")
+            vtt = Path(f"{output_base}.vtt")
+            vtt.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n测试\n", encoding="utf-8")
+            return [vtt]
+
+        def format_usage_summary(self):
+            return ""
+
+    monkeypatch.setattr(app_mod, "SubtitleTranslator", FakeTranslator)
+
+    client = TestClient(create_app())
+    r = client.post(
+        "/api/pipeline/batch",
+        json={
+            "mode": "pipeline",
+            "translate_engine": "sakura_local",
+            "items": [
+                {
+                    "source_path": str(w1),
+                    "output_dir": str(tmp_path / "out" / "RJ200001"),
+                    "chapters": [{"index": 1, "start_ms": 0, "end_ms": 2000, "title": "t1"}],
+                },
+                {
+                    "source_path": str(w2),
+                    "output_dir": str(tmp_path / "out" / "RJ200002"),
+                    "chapters": [{"index": 1, "start_ms": 0, "end_ms": 2000, "title": "t2"}],
+                },
+            ],
+        },
+    )
+    assert r.status_code == 200
+    tid = r.json()["task_ids"][0]
+
+    deadline = time.time() + 5.0
+    snap = {}
+    while time.time() < deadline:
+        snap = client.get(f"/api/tasks/{tid}").json()
+        if snap["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+
+    assert snap["status"] == "completed", snap
+    assert events == [
+        "split:RJ200001",
+        "split:RJ200002",
+        "transcribe_start",
+        "transcribe_end",
+        "llama_start",
+        "translate:01_RJ200001",
+        "translate:01_RJ200002",
+        "llama_stop",
+    ]

@@ -306,6 +306,7 @@ class TranscriberBackend(ABC):
         log_cb: Callable[[str, str], None],
         stop_event: threading.Event,
         progress_cb: Callable[[float, str], None] | None = None,
+        file_done_cb: Callable[[Path], None] | None = None,
     ) -> list[Path]:
         """Run transcription and return generated subtitle file paths."""
 
@@ -343,6 +344,7 @@ class ChickenRiceCliBackend(TranscriberBackend):
         log_cb: Callable[[str, str], None],
         stop_event: threading.Event,
         progress_cb: Callable[[float, str], None] | None = None,
+        file_done_cb: Callable[[Path], None] | None = None,
     ) -> list[Path]:
         if sys.platform != "win32":
             raise RuntimeError(
@@ -446,8 +448,12 @@ class ChickenRiceCliBackend(TranscriberBackend):
                     m = WRITING_SUB_RE.search(text)
                     if m:
                         p = Path(m.group(1).strip())
+                        if not p.is_absolute():
+                            p = (infer_exe.parent / p).resolve()
                         if p not in generated:
                             generated.append(p)
+                            if file_done_cb and p.suffix.lower() == ".srt":
+                                file_done_cb(p)
                     prog = tracker.feed(text)
                     if prog is not None:
                         pct, detail, log_override, log_lvl = prog
@@ -483,6 +489,7 @@ class FasterWhisperBackend(TranscriberBackend):
         log_cb: Callable[[str, str], None],
         stop_event: threading.Event,
         progress_cb: Callable[[float, str], None] | None = None,
+        file_done_cb: Callable[[Path], None] | None = None,
     ) -> list[Path]:
         try:
             from faster_whisper import WhisperModel
@@ -569,6 +576,10 @@ class FasterWhisperBackend(TranscriberBackend):
                 write_txt=want_txt,
             )
             generated.extend(written)
+            if file_done_cb:
+                for wf in written:
+                    if wf.suffix.lower() == ".srt":
+                        file_done_cb(wf)
             if progress_cb:
                 progress_cb((idx / len(media_files)) * 100.0, f"已完成 {idx}/{len(media_files)} 轨")
             elapsed = max(0.1, time.time() - t0)
@@ -607,6 +618,7 @@ class MlxWhisperBackend(TranscriberBackend):
         log_cb: Callable[[str, str], None],
         stop_event: threading.Event,
         progress_cb: Callable[[float, str], None] | None = None,
+        file_done_cb: Callable[[Path], None] | None = None,
     ) -> list[Path]:
         if sys.platform != "darwin":
             raise RuntimeError(
@@ -688,6 +700,10 @@ class MlxWhisperBackend(TranscriberBackend):
                 write_txt=want_txt,
             )
             generated.extend(written)
+            if file_done_cb:
+                for wf in written:
+                    if wf.suffix.lower() == ".srt":
+                        file_done_cb(wf)
             elapsed = max(0.1, time.time() - t0)
             if progress_cb:
                 progress_cb((idx / len(media_files)) * 100.0, f"已完成 {idx}/{len(media_files)} 轨")

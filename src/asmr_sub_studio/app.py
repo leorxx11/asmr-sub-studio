@@ -6,10 +6,11 @@ import asyncio
 import json
 import os
 import queue
-import shutil
 import string
 import subprocess
 import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -567,7 +568,7 @@ def create_app() -> FastAPI:
             rec.add_log(f"✔ 无损拆分完成：共 {len(files)} 轨（清单 {manifest.name}）", "ok")
             return {"outputs": files, "output_dir": out_dir}
 
-        rec = task_manager.start("split", f"无损分轨：{src.name}", _work)
+        rec = task_manager.start("split", f"{src.name} (仅分轨)", _work)
         return {"task_id": rec.task_id, "output_dir": str(out_dir)}
 
     @app.post("/api/chapters/split-subtitle")
@@ -816,8 +817,446 @@ def create_app() -> FastAPI:
         return {"task_id": rec.task_id}
 
     # ------------------------------------------------------------------
-    # One-Click Full Pipeline: Split -> Transcribe JA -> Translate -> Clean
+    # Full Pipeline Engine:
+    # - Cloud API (DeepSeek / OpenAI): Split all -> Single-load Transcribe + Async Overlap Translate
+    # - Local Sakura-14B: Split all -> Single-load Transcribe (free VRAM) -> Single-load Sakura Translate
     # ------------------------------------------------------------------
+    def _wait_file_ready(fp: Path, stop_event: threading.Event, timeout_s: float = 2.0) -> bool:
+        deadline = time.time() + timeout_s
+        last_size = -1
+        while time.time() < deadline:
+            if stop_event.is_set():
+                return False
+            try:
+                if fp.exists():
+                    sz = fp.stat().st_size
+                    if sz > 0 and sz == last_size:
+                        return True
+                    last_size = sz
+            except OSError:
+                pass
+            time.sleep(0.12)
+        return fp.exists() and fp.stat().st_size > 0
+
+    def _common_parent_dir(dirs: list[Path]) -> Path:
+        if len(dirs) == 1:
+            return dirs[0]
+        try:
+            return Path(os.path.commonpath([str(d.resolve()) for d in dirs]))
+        except ValueError:
+            return dirs[0].parent
+
+    def _make_batch_title(works: list[tuple[Path, Path, list[Chapter], dict[str, str]]], suffix: str = "") -> str:
+        if len(works) == 1:
+            base = works[0][0].name
+        else:
+            base = f"{works[0][0].stem} 等 {len(works)} 部作品"
+        return f"{base}{suffix}"
+
+    def _enqueue_unified_pipeline(
+        works: list[tuple[Path, Path, list[Chapter], dict[str, str]]],
+        cfg: PipelineStartPayload | BatchPipelinePayload,
+        s: AppSettings,
+        ffmpeg: Path,
+        api_key: str,
+    ) -> tuple[TaskRecord, Path]:
+        ffprobe = Path(s.resolved_ffprobe()) if s.resolved_ffprobe() else None
+        llama_exe = Path(s.resolved_llama_server()) if s.resolved_llama_server() else Path()
+        gguf = Path(s.sakura_gguf_path)
+        is_local_sakura = cfg.translate_engine == "sakura_local"
+        n_works = len(works)
+        total_chapters = sum(len(w[2]) for w in works)
+        out_root = _common_parent_dir([w[1] for w in works])
+
+        def _work(rec: TaskRecord) -> dict[str, Any]:
+            all_split_files: list[Path] = []
+            work_dirs: list[Path] = []
+            all_written: list[Path] = []
+            write_vtt = "vtt" in cfg.formats
+            write_srt = "srt" in cfg.formats
+            write_lrc = "lrc" in cfg.formats
+            write_txt = "txt" in cfg.formats
+
+            # --------------------------------------------------------------
+            # Stage 1: Lossless Split ALL works (0% -> 10%)
+            # --------------------------------------------------------------
+            rec.set_stage("split", 1, 3, detail=f"步骤 1/3 无损分轨（0/{total_chapters} 轨）")
+            if n_works == 1:
+                rec.add_log(f"━━ 步骤 1/3 · 无损分轨：{works[0][0].name}（{total_chapters} 轨）━━", "info")
+            else:
+                rec.add_log(f"━━ 步骤 1/3 · 批量无损分轨（共 {n_works} 部 / {total_chapters} 轨）━━", "info")
+
+            split_done_so_far = 0
+            for w_idx, (src, out_dir, chs, m_tags) in enumerate(works, start=1):
+                if rec.stop_event.is_set():
+                    raise InterruptedError("已手动停止任务")
+                if n_works > 1:
+                    rec.add_log(f"▶ [{w_idx}/{n_works}] 分轨：{src.name}（{len(chs)} 轨）", "info")
+
+                base_done = split_done_so_far
+
+                def _split_prog(cur: int, _tot: int, _base: int = base_done, _w: int = w_idx) -> None:
+                    done_now = _base + cur
+                    prefix = f"第 {_w}/{n_works} 部 · " if n_works > 1 else ""
+                    rec.set_progress(
+                        done_now,
+                        max(1, total_chapters),
+                        detail=f"步骤 1/3 无损分轨 · {prefix}{done_now}/{total_chapters} 轨",
+                        percent=(done_now / max(1, total_chapters)) * 10.0,
+                    )
+
+                split_files, _manifest = split_media_by_chapters(
+                    media_path=src,
+                    chapters=chs,
+                    out_dir=out_dir,
+                    ffmpeg_exe=ffmpeg,
+                    media_tags=m_tags,
+                    log_cb=rec.add_log,
+                    progress_cb=_split_prog,
+                    stop_event=rec.stop_event,
+                )
+                split_done_so_far += len(split_files)
+                all_split_files.extend(split_files)
+                if out_dir not in work_dirs:
+                    work_dirs.append(out_dir)
+
+            total_tracks = max(1, len(all_split_files))
+            expected_keys = {(fp.parent.resolve(), fp.stem.lower()) for fp in all_split_files}
+
+            model_path = resolve_transcribe_model_path(
+                backend=cfg.transcribe_backend,
+                model_preset=cfg.transcribe_model_preset,
+                custom_model_path=cfg.transcribe_custom_model,
+                whisper_ja_model_dir=s.whisper_ja_model_dir,
+            )
+
+            # Single TranscribeRequest covering ALL split work_dirs (loads Whisper ONCE!)
+            t_req = TranscribeRequest(
+                inputs=work_dirs,
+                backend=cfg.transcribe_backend,
+                model_path=model_path,
+                task="transcribe",
+                mode=cfg.transcribe_mode,
+                sub_formats=["srt"],
+                output_dir="",  # Write .srt right alongside each track + chapters.json
+                overwrite=True,
+                infer_exe=s.infer_exe,
+            )
+
+            # Ensure local llama-server isn't holding GPU VRAM before transcription starts
+            if llama_manager.process is not None:
+                rec.add_log("检测到本地翻译模型占用显存，已先关闭以释放显存供转录使用。", "warn")
+                llama_manager.stop()
+
+            # --------------------------------------------------------------
+            # Branch A: Cloud API -> Producer-Consumer Async Overlap!
+            # --------------------------------------------------------------
+            if not is_local_sakura:
+                base_url = cfg.translate_base_url.strip().rstrip("/")
+                model_name = cfg.translate_model.strip()
+
+                rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 日文转录（共 {total_tracks} 轨 · 转完即异步翻译）")
+                rec.set_progress(0, total_tracks, detail=f"准备转录（共 {total_tracks} 轨）", percent=10.0)
+                rec.add_log(
+                    f"━━ 步骤 2 & 3 · 单次加载转录 + 云端 API 异步并发翻译（共 {total_tracks} 轨）━━",
+                    "info",
+                )
+
+                prog_lock = threading.Lock()
+                st: dict[str, Any] = {
+                    "tr_pct": 0.0,
+                    "tr_done": 0,
+                    "tr_detail": f"准备转录（共 {total_tracks} 轨）",
+                    "tr_finished": False,
+                    "tl_started": False,
+                    "tl_done": 0,
+                    "tl_cur_frac": 0.0,
+                    "tl_cur_detail": "",
+                    "tl_eta": 0.0,
+                    "tl_usage": {},
+                }
+
+                def _emit_combined() -> None:
+                    with prog_lock:
+                        tr_frac = 1.0 if st["tr_finished"] else min(1.0, max(0.0, st["tr_pct"] / 100.0))
+                        tl_frac = min(1.0, (st["tl_done"] + st["tl_cur_frac"]) / total_tracks)
+                        pct = min(99.5, 10.0 + tr_frac * 45.0 + tl_frac * 45.0)
+                        if st["tr_finished"]:
+                            cur_idx = min(total_tracks, st["tl_done"] + 1)
+                            tail = f" ({st['tl_cur_detail']})" if st["tl_cur_detail"] else ""
+                            detail = f"步骤 3/3 AI 翻译 · {cur_idx}/{total_tracks} 轨{tail}"
+                        elif st["tl_started"]:
+                            detail = (
+                                f"并行中 · 转录 {st['tr_done']}/{total_tracks} 轨"
+                                f" | 翻译 {st['tl_done']}/{total_tracks} 轨"
+                            )
+                        else:
+                            detail = f"步骤 2/3 {st['tr_detail']}"
+                        eta = st["tl_eta"] if st["tr_finished"] else 0.0
+                        usage = dict(st["tl_usage"]) if st["tl_usage"] else None
+                    rec.set_progress(
+                        st["tl_done"] if st["tr_finished"] else st["tr_done"],
+                        total_tracks,
+                        eta_s=eta,
+                        usage_stats=usage,
+                        detail=detail,
+                        percent=pct,
+                    )
+
+                def _tl_progress(d: int, tot: int, eta: float, stats: dict[str, int]) -> None:
+                    with prog_lock:
+                        st["tl_cur_frac"] = (d / tot) if tot > 0 else 0.0
+                        st["tl_cur_detail"] = f"{d}/{tot} 句"
+                        st["tl_eta"] = eta
+                        if stats:
+                            st["tl_usage"] = dict(stats)
+                    _emit_combined()
+
+                tr = SubtitleTranslator(
+                    base_url=base_url,
+                    model_name=model_name,
+                    api_key=api_key,
+                    prompt_mode="general_json",
+                    glossary=cfg.glossary,
+                    custom_system_prompt=cfg.custom_system_prompt,
+                    batch_size=cfg.batch_size,
+                    context_size=cfg.context_size,
+                    enable_thinking=cfg.enable_thinking,
+                    full_track_context=cfg.full_track_context,
+                    ffprobe_exe=ffprobe,
+                    log_cb=lambda msg, lvl="log": rec.add_log(f"[译] {msg}", lvl),
+                    progress_cb=_tl_progress,
+                    stop_event=rec.stop_event,
+                )
+
+                translate_q: queue.Queue[Path | None] = queue.Queue()
+                enqueued_srts: set[str] = set()
+                enq_lock = threading.Lock()
+                tl_errors: list[str] = []
+
+                def _enqueue_srt(srt_path: Path) -> None:
+                    try:
+                        key_pair = (srt_path.parent.resolve(), srt_path.stem.lower())
+                        resolved = str(srt_path.resolve())
+                    except OSError:
+                        return
+                    if key_pair not in expected_keys:
+                        return
+                    with enq_lock:
+                        if resolved in enqueued_srts:
+                            return
+                        enqueued_srts.add(resolved)
+                    with prog_lock:
+                        st["tr_done"] = min(total_tracks, len(enqueued_srts))
+                    translate_q.put(srt_path)
+                    _emit_combined()
+
+                def _translate_consumer() -> None:
+                    idx_counter = 0
+                    while True:
+                        fp = translate_q.get()
+                        try:
+                            if fp is None or rec.stop_event.is_set():
+                                return
+                            if not _wait_file_ready(fp, rec.stop_event):
+                                continue
+                            idx_counter += 1
+                            with prog_lock:
+                                first_start = not st["tl_started"]
+                                st["tl_started"] = True
+                                st["tl_cur_frac"] = 0.0
+                                st["tl_cur_detail"] = ""
+                                still_transcribing = not st["tr_finished"]
+                            if first_start and still_transcribing:
+                                rec.set_stage("transcribe_and_translate", 2, 3)
+                            _emit_combined()
+                            work_tag = f"{fp.parent.name}/" if n_works > 1 else ""
+                            rec.add_log(
+                                f"[译] ▶ [{idx_counter}/{total_tracks}] 开始异步翻译：{work_tag}{fp.stem}",
+                                "info",
+                            )
+                            written = tr.translate_file(
+                                input_path=fp,
+                                output_base=fp.parent / fp.stem,
+                                style=cfg.output_style,
+                                write_vtt=write_vtt,
+                                write_srt=write_srt,
+                                write_lrc=write_lrc,
+                                write_txt=write_txt,
+                                resume=True,
+                            )
+                            all_written.extend(written)
+                            if write_vtt and not write_srt and fp.suffix.lower() == ".srt":
+                                try:
+                                    fp.unlink()
+                                except OSError:
+                                    pass
+                            with prog_lock:
+                                st["tl_done"] += 1
+                                st["tl_cur_frac"] = 0.0
+                                st["tl_cur_detail"] = ""
+                                st["tl_usage"] = dict(tr.usage_stats)
+                            _emit_combined()
+                        except InterruptedError:
+                            return
+                        except Exception as exc:
+                            tl_errors.append(f"{fp.name if fp else ''}: {exc}")
+                            rec.add_log(f"[译] ✗ 翻译失败（{fp.name if fp else ''}）：{exc}", "err")
+                            with prog_lock:
+                                st["tl_done"] += 1
+                                st["tl_cur_frac"] = 0.0
+                            _emit_combined()
+                        finally:
+                            translate_q.task_done()
+
+                tl_thread = threading.Thread(target=_translate_consumer, daemon=True)
+                tl_thread.start()
+
+                def _tr_prog(pct: float, detail: str) -> None:
+                    with prog_lock:
+                        st["tr_pct"] = pct
+                        st["tr_detail"] = detail
+                    _emit_combined()
+
+                try:
+                    get_transcriber_backend(t_req.backend).run(
+                        t_req,
+                        log_cb=rec.add_log,
+                        stop_event=rec.stop_event,
+                        progress_cb=_tr_prog,
+                        file_done_cb=_enqueue_srt,
+                    )
+                    # Final sweep in case any track finished without triggering file_done_cb
+                    for af in all_split_files:
+                        cand_srt = af.with_suffix(".srt")
+                        if cand_srt.exists():
+                            _enqueue_srt(cand_srt)
+                    with prog_lock:
+                        st["tr_finished"] = True
+                        st["tr_pct"] = 100.0
+                        st["tr_done"] = total_tracks
+                    rec.set_stage("translate", 3, 3)
+                    _emit_combined()
+                finally:
+                    translate_q.put(None)
+                    tl_thread.join()
+
+                if rec.stop_event.is_set():
+                    raise InterruptedError("已手动停止任务")
+                if not all_written and tl_errors:
+                    raise RuntimeError(f"翻译阶段失败：{tl_errors[0]}")
+                if not all_written:
+                    raise RuntimeError("转录阶段未生成任何可翻译的日文 .srt 文件。")
+                if tl_errors:
+                    rec.add_log(f"⚠ 完成，但有 {len(tl_errors)} 轨翻译异常：{'; '.join(tl_errors[:3])}", "warn")
+                rec.add_log("✔ 全部流程完成！" + tr.format_usage_summary(), "ok")
+                return {"outputs": all_written, "output_dir": out_root, "usage_stats": tr.usage_stats}
+
+            # --------------------------------------------------------------
+            # Branch B: Local Sakura-14B -> Strict 3-Stage Batching!
+            # --------------------------------------------------------------
+            try:
+                rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 集中日文转录（共 {total_tracks} 轨）")
+                rec.set_progress(0, total_tracks, detail=f"步骤 2/3 准备转录（共 {total_tracks} 轨）", percent=10.0)
+                rec.add_log(
+                    f"━━ 步骤 2/3 · 集中日文转录（共 {total_tracks} 轨，完成后释放显存再启动本地 Sakura）━━",
+                    "info",
+                )
+
+                get_transcriber_backend(t_req.backend).run(
+                    t_req,
+                    log_cb=rec.add_log,
+                    stop_event=rec.stop_event,
+                    progress_cb=lambda pct, detail: rec.set_progress(
+                        int(round(pct)),
+                        100,
+                        detail=f"步骤 2/3 {detail}",
+                        percent=10.0 + (pct / 100.0) * 40.0,
+                    ),
+                )
+
+                ja_srts = [af.with_suffix(".srt") for af in all_split_files if af.with_suffix(".srt").exists()]
+                if not ja_srts:
+                    raise RuntimeError("转录阶段未生成任何日文 .srt 文件。")
+
+                rec.set_stage("translate", 3, 3, detail=f"步骤 3/3 本地 Sakura 集中翻译（共 {len(ja_srts)} 轨）")
+                rec.set_progress(0, len(ja_srts), detail="步骤 3/3 正在启动本地 Sakura-14B...", percent=50.0)
+                rec.add_log(f"━━ 步骤 3/3 · 本地 Sakura 集中翻译（共 {len(ja_srts)} 轨）━━", "info")
+
+                llama_manager.port = s.llama_port
+                ok = llama_manager.ensure_started(
+                    model_path=gguf,
+                    server_exe=llama_exe,
+                    log_cb=rec.add_log,
+                    stop_event=rec.stop_event,
+                )
+                if not ok:
+                    raise InterruptedError("已取消启动本地模型")
+
+                track_idx_holder = [0]
+                n_tracks = max(1, len(ja_srts))
+
+                def _sakura_progress(d: int, tot: int, eta: float, stats: dict[str, int]) -> None:
+                    track_frac = (d / tot) if tot > 0 else 0.0
+                    overall_frac = (track_idx_holder[0] + track_frac) / n_tracks
+                    pct = 50.0 + overall_frac * 50.0
+                    rec.set_progress(
+                        d,
+                        tot,
+                        eta_s=eta,
+                        usage_stats=stats,
+                        detail=f"步骤 3/3 Sakura 翻译 · 第 {track_idx_holder[0] + 1}/{n_tracks} 轨 ({d}/{tot} 句)",
+                        percent=min(99.5, pct),
+                    )
+
+                tr = SubtitleTranslator(
+                    base_url=llama_manager.base_url,
+                    model_name=gguf.stem,
+                    api_key="",
+                    prompt_mode="sakura_v2",
+                    glossary=cfg.glossary,
+                    custom_system_prompt=cfg.custom_system_prompt,
+                    batch_size=cfg.batch_size,
+                    context_size=cfg.context_size,
+                    enable_thinking=False,
+                    full_track_context=False,
+                    ffprobe_exe=ffprobe,
+                    log_cb=rec.add_log,
+                    progress_cb=_sakura_progress,
+                    stop_event=rec.stop_event,
+                )
+
+                for idx, fp in enumerate(ja_srts, start=1):
+                    track_idx_holder[0] = idx - 1
+                    work_tag = f"{fp.parent.name}/" if n_works > 1 else ""
+                    rec.add_log(f"▶ [{idx}/{len(ja_srts)}] 开始翻译：{work_tag}{fp.stem}", "info")
+                    written = tr.translate_file(
+                        input_path=fp,
+                        output_base=fp.parent / fp.stem,
+                        style=cfg.output_style,
+                        write_vtt=write_vtt,
+                        write_srt=write_srt,
+                        write_lrc=write_lrc,
+                        write_txt=write_txt,
+                        resume=True,
+                    )
+                    all_written.extend(written)
+                    if write_vtt and not write_srt and fp.suffix.lower() == ".srt":
+                        try:
+                            fp.unlink()
+                        except OSError:
+                            pass
+
+                rec.add_log("✔ 全部流程完成！" + tr.format_usage_summary(), "ok")
+                return {"outputs": all_written, "output_dir": out_root, "usage_stats": tr.usage_stats}
+            finally:
+                if cfg.llama_auto_stop:
+                    llama_manager.stop()
+
+        title = _make_batch_title(works)
+        rec = task_manager.start("pipeline", title, _work)
+        return rec, out_root
+
     @app.post("/api/pipeline/start")
     def start_pipeline_api(payload: PipelineStartPayload):
         src = Path(payload.source_path.strip().strip('"'))
@@ -837,154 +1276,8 @@ def create_app() -> FastAPI:
             else resolve_default_split_dir(src, s.default_library_dir)
         )
         chs = [Chapter(c.index, c.start_ms, c.end_ms, c.title) for c in payload.chapters]
-        ffprobe = Path(s.resolved_ffprobe()) if s.resolved_ffprobe() else None
-        llama_exe = Path(s.resolved_llama_server()) if s.resolved_llama_server() else Path()
-        gguf = Path(s.sakura_gguf_path)
-
-        def _work(rec: TaskRecord) -> dict[str, Any]:
-            ja_tmp = out_dir / "_ja_srt"
-            try:
-                # 1. Lossless Split (0% -> 15%)
-                rec.set_stage("split", 1, 3, detail=f"步骤 1/3 无损分轨（0/{len(chs)} 轨）")
-                rec.add_log(f"━━ 步骤 1/3 · 无损分轨：{src.name}（{len(chs)} 轨）━━", "info")
-                split_files, manifest = split_media_by_chapters(
-                    media_path=src,
-                    chapters=chs,
-                    out_dir=out_dir,
-                    ffmpeg_exe=ffmpeg,
-                    media_tags=payload.media_tags,
-                    log_cb=rec.add_log,
-                    progress_cb=lambda cur, tot: rec.set_progress(
-                        cur,
-                        tot,
-                        detail=f"步骤 1/3 无损分轨 · {cur}/{tot} 轨",
-                        percent=(cur / max(1, tot)) * 15.0,
-                    ),
-                    stop_event=rec.stop_event,
-                )
-
-                # 2. Transcribe Japanese to temp _ja_srt (15% -> 50%)
-                rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 日文转录（共 {len(split_files)} 轨）")
-                rec.set_progress(0, len(split_files), detail=f"步骤 2/3 准备转录（共 {len(split_files)} 轨）", percent=15.0)
-                rec.add_log(f"━━ 步骤 2/3 · 日文转录（共 {len(split_files)} 轨）━━", "info")
-                ja_tmp.mkdir(parents=True, exist_ok=True)
-                model_path = resolve_transcribe_model_path(
-                    backend=payload.transcribe_backend,
-                    model_preset=payload.transcribe_model_preset,
-                    custom_model_path=payload.transcribe_custom_model,
-                    whisper_ja_model_dir=s.whisper_ja_model_dir,
-                )
-
-                t_req = TranscribeRequest(
-                    inputs=[out_dir],
-                    backend=payload.transcribe_backend,
-                    model_path=model_path,
-                    task="transcribe",
-                    mode=payload.transcribe_mode,
-                    sub_formats=["srt"],
-                    output_dir=str(ja_tmp),
-                    overwrite=True,
-                    infer_exe=s.infer_exe,
-                )
-
-                get_transcriber_backend(t_req.backend).run(
-                    t_req,
-                    log_cb=rec.add_log,
-                    stop_event=rec.stop_event,
-                    progress_cb=lambda pct, detail: rec.set_progress(
-                        int(round(pct)),
-                        100,
-                        detail=f"步骤 2/3 {detail}",
-                        percent=15.0 + (pct / 100.0) * 35.0,
-                    ),
-                )
-
-                ja_srts = sorted(ja_tmp.rglob("*.srt"))
-                if not ja_srts:
-                    raise RuntimeError("转录阶段未生成任何日文 .srt 文件。")
-                # Copy chapters.json alongside temp srts so metadata auto-injects
-                shutil.copy2(manifest, ja_srts[0].parent / "chapters.json")
-
-                # 3. Translate each track to target VTT in out_dir (50% -> 100%)
-                rec.set_stage("translate", 3, 3, detail=f"步骤 3/3 AI 翻译（共 {len(ja_srts)} 轨）")
-                rec.set_progress(0, len(ja_srts), detail="步骤 3/3 AI 翻译准备中...", percent=50.0)
-                rec.add_log(f"━━ 步骤 3/3 · AI 翻译（共 {len(ja_srts)} 轨）━━", "info")
-                if payload.translate_engine == "sakura_local":
-                    llama_manager.port = s.llama_port
-                    llama_manager.ensure_started(
-                        model_path=gguf,
-                        server_exe=llama_exe,
-                        log_cb=rec.add_log,
-                        stop_event=rec.stop_event,
-                    )
-                    base_url = llama_manager.base_url
-                    model_name = gguf.stem
-                    prompt_mode = "sakura_v2"
-                    eff_key = ""
-                else:
-                    base_url = payload.translate_base_url.strip().rstrip("/")
-                    model_name = payload.translate_model.strip()
-                    prompt_mode = "general_json"
-                    eff_key = api_key
-
-                track_idx_holder = [0]
-                n_tracks = max(1, len(ja_srts))
-
-                def _tl_progress(d: int, tot: int, eta: float, stats: dict[str, int]) -> None:
-                    track_frac = (d / tot) if tot > 0 else 0.0
-                    overall_frac = (track_idx_holder[0] + track_frac) / n_tracks
-                    pct = 50.0 + overall_frac * 50.0
-                    rec.set_progress(
-                        d,
-                        tot,
-                        eta_s=eta,
-                        usage_stats=stats,
-                        detail=f"步骤 3/3 AI 翻译 · 第 {track_idx_holder[0] + 1}/{n_tracks} 轨 ({d}/{tot} 句)",
-                        percent=min(99.5, pct),
-                    )
-
-                tr = SubtitleTranslator(
-                    base_url=base_url,
-                    model_name=model_name,
-                    api_key=eff_key,
-                    prompt_mode=prompt_mode,
-                    glossary=payload.glossary,
-                    custom_system_prompt=payload.custom_system_prompt,
-                    batch_size=payload.batch_size,
-                    context_size=payload.context_size,
-                    enable_thinking=payload.enable_thinking,
-                    full_track_context=payload.full_track_context,
-                    ffprobe_exe=ffprobe,
-                    log_cb=rec.add_log,
-                    progress_cb=_tl_progress,
-                    stop_event=rec.stop_event,
-                )
-
-                all_written: list[Path] = []
-                for idx, fp in enumerate(ja_srts, start=1):
-                    track_idx_holder[0] = idx - 1
-                    rec.add_log(f"▶ [{idx}/{len(ja_srts)}] 开始翻译：{fp.stem}", "info")
-                    written = tr.translate_file(
-                        input_path=fp,
-                        output_base=out_dir / fp.stem,
-                        style=payload.output_style,
-                        write_vtt="vtt" in payload.formats,
-                        write_srt="srt" in payload.formats,
-                        write_lrc="lrc" in payload.formats,
-                        write_txt="txt" in payload.formats,
-                        resume=True,
-                    )
-                    all_written.extend(written)
-
-                rec.add_log("✔ 一条龙全流程完成！" + tr.format_usage_summary(), "ok")
-                return {"outputs": all_written, "output_dir": out_dir, "usage_stats": tr.usage_stats}
-            finally:
-                shutil.rmtree(ja_tmp, ignore_errors=True)
-                if payload.translate_engine == "sakura_local" and payload.llama_auto_stop:
-                    llama_manager.stop()
-
-        rec = task_manager.start("pipeline", f"一条龙处理：{src.name}", _work)
-        return {"task_id": rec.task_id, "output_dir": str(out_dir)}
+        rec, root = _enqueue_unified_pipeline([(src, out_dir, chs, payload.media_tags)], payload, s, ffmpeg, api_key)
+        return {"task_id": rec.task_id, "output_dir": str(root)}
 
     @app.post("/api/pipeline/batch")
     def start_batch_pipeline_api(payload: BatchPipelinePayload):
@@ -1014,67 +1307,48 @@ def create_app() -> FastAPI:
             chs = [Chapter(c.index, c.start_ms, c.end_ms, c.title) for c in item.chapters]
             validated.append((src, out_dir, chs, item.media_tags))
 
-        task_ids: list[str] = []
-        for src, out_dir, chs, m_tags in validated:
-            if mode == "split":
-                def _make_split_fn(
-                    _src: Path = src,
-                    _out_dir: Path = out_dir,
-                    _chs: list[Chapter] = chs,
-                    _tags: dict[str, str] = m_tags,
-                ):
-                    def _work(task_rec: TaskRecord) -> dict[str, Any]:
-                        task_rec.add_log(f"开始无损拆分 {_src.name} → {_out_dir}", "info")
-                        files, manifest = split_media_by_chapters(
-                            media_path=_src,
-                            chapters=_chs,
-                            out_dir=_out_dir,
-                            ffmpeg_exe=ffmpeg,
-                            media_tags=_tags,
-                            log_cb=task_rec.add_log,
-                            progress_cb=lambda cur, tot: task_rec.set_progress(
-                                cur, tot, detail=f"已拆分 {cur}/{tot} 轨"
-                            ),
-                            stop_event=task_rec.stop_event,
+        if mode == "split":
+            total_chs = sum(len(w[2]) for w in validated)
+            out_root = _common_parent_dir([w[1] for w in validated])
+
+            def _batch_split_work(rec: TaskRecord) -> dict[str, Any]:
+                rec.add_log(f"━━ 批量无损分轨（共 {len(validated)} 部 / {total_chs} 轨）━━", "info")
+                all_files: list[Path] = []
+                done_so_far = 0
+                for w_idx, (src, out_dir, chs, m_tags) in enumerate(validated, start=1):
+                    if rec.stop_event.is_set():
+                        raise InterruptedError("已手动停止任务")
+                    rec.add_log(f"▶ [{w_idx}/{len(validated)}] 分轨：{src.name}（{len(chs)} 轨）", "info")
+                    base_done = done_so_far
+
+                    def _prog(cur: int, _tot: int, _b: int = base_done, _w: int = w_idx) -> None:
+                        rec.set_progress(
+                            _b + cur,
+                            max(1, total_chs),
+                            detail=f"分轨第 {_w}/{len(validated)} 部 · {_b + cur}/{total_chs} 轨",
                         )
-                        task_rec.add_log(f"✔ 无损拆分完成：共 {len(files)} 轨（清单 {manifest.name}）", "ok")
-                        return {"outputs": files, "output_dir": _out_dir}
 
-                    return _work
+                    files, _manifest = split_media_by_chapters(
+                        media_path=src,
+                        chapters=chs,
+                        out_dir=out_dir,
+                        ffmpeg_exe=ffmpeg,
+                        media_tags=m_tags,
+                        log_cb=rec.add_log,
+                        progress_cb=_prog,
+                        stop_event=rec.stop_event,
+                    )
+                    done_so_far += len(files)
+                    all_files.extend(files)
+                rec.add_log(f"✔ 批量无损分轨完成：共 {len(all_files)} 轨", "ok")
+                return {"outputs": all_files, "output_dir": out_root}
 
-                rec = task_manager.start("split", f"无损分轨：{src.name}", _make_split_fn())
-                task_ids.append(rec.task_id)
-            else:
-                sub_payload = PipelineStartPayload(
-                    source_path=str(src),
-                    output_dir=str(out_dir),
-                    chapters=[
-                        ChapterItemPayload(index=c.index, start_ms=c.start_ms, end_ms=c.end_ms, title=c.title)
-                        for c in chs
-                    ],
-                    media_tags=m_tags,
-                    transcribe_backend=payload.transcribe_backend,
-                    transcribe_model_preset=payload.transcribe_model_preset,
-                    transcribe_custom_model=payload.transcribe_custom_model,
-                    transcribe_mode=payload.transcribe_mode,
-                    translate_engine=payload.translate_engine,
-                    translate_base_url=payload.translate_base_url,
-                    translate_model=payload.translate_model,
-                    new_api_key=payload.new_api_key,
-                    custom_system_prompt=payload.custom_system_prompt,
-                    glossary=payload.glossary,
-                    enable_thinking=payload.enable_thinking,
-                    full_track_context=payload.full_track_context,
-                    batch_size=payload.batch_size,
-                    context_size=payload.context_size,
-                    output_style=payload.output_style,
-                    formats=payload.formats,
-                    llama_auto_stop=payload.llama_auto_stop,
-                )
-                res = start_pipeline_api(sub_payload)
-                task_ids.append(res["task_id"])
+            title = _make_batch_title(validated, suffix=" (仅分轨)")
+            rec = task_manager.start("split", title, _batch_split_work)
+            return {"task_ids": [rec.task_id], "count": len(validated)}
 
-        return {"task_ids": task_ids, "count": len(task_ids)}
+        rec, _root = _enqueue_unified_pipeline(validated, payload, s, ffmpeg, api_key)
+        return {"task_ids": [rec.task_id], "count": len(validated)}
 
     # ------------------------------------------------------------------
     # Tasks & SSE Streaming

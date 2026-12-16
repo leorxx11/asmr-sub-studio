@@ -66,6 +66,11 @@ class TaskRecord:
                 "logs": list(self.logs[-300:]),
             }
 
+    def _elapsed_unlocked(self) -> float:
+        if self.started_at is None:
+            return 0.0
+        return round(max(0.0, (self.finished_at or time.time()) - self.started_at), 1)
+
     def set_stage(self, stage: str, stage_index: int = 0, stage_total: int = 0, detail: str = "") -> None:
         with self._lock:
             self.stage = stage
@@ -73,6 +78,7 @@ class TaskRecord:
             self.stage_total = stage_total
             if detail:
                 self.detail = detail
+            elapsed = self._elapsed_unlocked()
         self.emit(
             "progress",
             {
@@ -84,6 +90,7 @@ class TaskRecord:
                 "total": self.total,
                 "percent": round(self.percent, 1),
                 "eta_s": round(self.eta_s, 1),
+                "elapsed_s": elapsed,
                 "usage_stats": dict(self.usage_stats),
             },
         )
@@ -123,6 +130,7 @@ class TaskRecord:
                 self.detail = detail
             if usage_stats:
                 self.usage_stats = dict(usage_stats)
+            elapsed = self._elapsed_unlocked()
         self.emit(
             "progress",
             {
@@ -134,6 +142,7 @@ class TaskRecord:
                 "total": total,
                 "percent": round(self.percent, 1),
                 "eta_s": round(self.eta_s, 1),
+                "elapsed_s": elapsed,
                 "usage_stats": dict(self.usage_stats),
             },
         )
