@@ -3,485 +3,1625 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ASMR Sub Studio · 分轨 · 转录 · 字幕翻译</title>
+  <title>ASMR Sub Studio · 音声分轨与字幕工作台</title>
+  <script>
+    (function () {
+      var saved = localStorage.getItem("asmr-studio-theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.dataset.theme = saved;
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-icon">🎙️</div>
-        <div>
-          <div class="brand-title">ASMR Sub Studio</div>
-          <div class="brand-sub" id="app-env-badge">Loading...</div>
-        </div>
-      </div>
+  <div id="app" v-cloak>
+    <div class="app-shell">
+      <!-- Mobile Sidebar Backdrop -->
+      <div v-if="mobileNavOpen" class="sidebar-backdrop" @click="mobileNavOpen = false"></div>
 
-      <nav class="nav">
-        <button class="nav-item active" data-view="split">
-          <span class="nav-step">01</span>
-          <span>分轨 / 一条龙</span>
-        </button>
-        <button class="nav-item" data-view="transcribe">
-          <span class="nav-step">02</span>
-          <span>音视频转录</span>
-        </button>
-        <button class="nav-item" data-view="translate">
-          <span class="nav-step">03</span>
-          <span>字幕翻译</span>
-        </button>
-        <button class="nav-item" data-view="settings">
-          <span class="nav-step">04</span>
-          <span>环境与密钥设置</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="env-mini" id="sidebar-env-dots"></div>
-        <div class="sidebar-hint">仅监听 127.0.0.1 · 密钥仅存本地</div>
-      </div>
-    </aside>
-
-    <!-- Main Workspace -->
-    <main class="main">
-      <!-- VIEW 1: SPLIT & ONE-CLICK PIPELINE -->
-      <section class="view active" id="view-split">
-        <header class="view-header">
-          <div>
-            <h1>分轨拆分 &amp; 一条龙流水线</h1>
-            <p class="subtitle">自动读取音频内置章节（或粘贴网页 Markdown / YouTube 时间表），无损分轨或一键跑完「分轨 → 日文转录 → AI 翻译 .vtt」</p>
+      <!-- ================================================================
+           SIDEBAR (Linear Minimalist Navigation)
+           ================================================================ -->
+      <aside class="sidebar" :class="{ 'mobile-open': mobileNavOpen }">
+        <div class="brand-row">
+          <div class="brand-left">
+            <div class="brand-mark">
+              <l-icon name="AudioWaveform" :size="14" :stroke-width="2"></l-icon>
+            </div>
+            <span class="brand-name truncate">ASMR Sub Studio</span>
           </div>
-          <button class="btn btn-ghost" id="btn-merge-open">🔗 合并分轨字幕回整轨</button>
+          <span class="brand-ver">v0.1</span>
+        </div>
+
+        <button class="cmd-trigger" @click="cmdOpen = true">
+          <span class="cmd-trigger-left">
+            <l-icon name="Search" :size="13"></l-icon>
+            <span>快速跳转...</span>
+          </span>
+          <span class="kbd">Ctrl K</span>
+        </button>
+
+        <div class="nav-section">
+          <div class="nav-section-label">工作流</div>
+          <nav class="nav-list">
+            <button class="nav-item" :class="{ active: activeView === 'pipeline' }" @click="switchView('pipeline')">
+              <l-icon name="Layers" :size="15"></l-icon>
+              <span>一条龙 / 分轨</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'transcribe' }" @click="switchView('transcribe')">
+              <l-icon name="AudioLines" :size="15"></l-icon>
+              <span>音视频转录</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'translate' }" @click="switchView('translate')">
+              <l-icon name="Languages" :size="15"></l-icon>
+              <span>AI 字幕翻译</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-section-label">工具与系统</div>
+          <nav class="nav-list">
+            <button class="nav-item" :class="{ active: activeView === 'tools' }" @click="switchView('tools')">
+              <l-icon name="Scissors" :size="15"></l-icon>
+              <span>字幕拆合工具</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'tasks' }" @click="switchView('tasks')">
+              <l-icon name="Activity" :size="15"></l-icon>
+              <span>任务与产物</span>
+              <span v-if="runningTaskCount > 0" class="nav-badge running">{{ runningTaskCount }}</span>
+              <span v-else-if="tasks.length" class="nav-badge">{{ tasks.length }}</span>
+            </button>
+            <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="switchView('settings')">
+              <l-icon name="SlidersHorizontal" :size="15"></l-icon>
+              <span>环境与设置</span>
+              <span class="status-dot" :class="coreReadiness.allReady ? 'ok' : 'warn'" style="margin-left: auto;"></span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="sidebar-spacer"></div>
+
+        <div class="sidebar-footer">
+          <button class="readiness-chip" @click="switchView('settings')">
+            <span class="readiness-chip-left">
+              <span class="status-dot" :class="coreReadiness.allReady ? 'ok' : 'warn'"></span>
+              <span>{{ coreReadiness.allReady ? '核心环境就绪' : '环境待配置' }}</span>
+            </span>
+            <span class="mono" style="font-size: 11px; color: var(--text-tertiary);">
+              {{ coreReadiness.count }}/{{ coreReadiness.total }}
+            </span>
+          </button>
+
+          <div class="sidebar-meta-row">
+            <span class="mono">127.0.0.1 · 本地</span>
+            <button class="icon-btn" :title="theme === 'dark' ? '切换浅色模式' : '切换深色模式'" @click="toggleTheme">
+              <l-icon :name="theme === 'dark' ? 'Sun' : 'Moon'" :size="13"></l-icon>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ================================================================
+           MAIN COLUMN
+           ================================================================ -->
+      <div class="main-column">
+        <!-- Mobile / Narrow Header -->
+        <header class="mobile-topbar">
+          <button class="icon-btn" @click="mobileNavOpen = true">
+            <l-icon name="Menu" :size="16"></l-icon>
+          </button>
+          <span class="brand-name">ASMR Sub Studio</span>
+          <button class="icon-btn" @click="cmdOpen = true">
+            <l-icon name="Search" :size="15"></l-icon>
+          </button>
         </header>
 
-        <div class="card">
-          <div class="form-grid">
-            <div class="field span-2">
-              <label>源音视频文件 / 整轨字幕</label>
-              <div class="input-row">
-                <input type="text" id="split-source" placeholder="输入或选择 .m4a / .mp3 / .mp4 / .srt 路径..." />
-                <button class="btn btn-secondary" data-browse="split-source" data-browse-mode="file">浏览...</button>
-                <button class="btn btn-primary" id="btn-probe-media">读取元数据</button>
+        <main class="workspace-scroll">
+          <!-- ============================================================
+               VIEW 1: ONE-CLICK PIPELINE & CHAPTER SPLIT
+               ============================================================ -->
+          <section v-if="activeView === 'pipeline'" class="workspace-inner">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">一条龙 / 无损分轨</h1>
+                <p class="page-desc">读取内置章节或粘贴网页时间表，无损切分单轨，或一键自动跑完「分轨 → 日文转录 → AI 译文 .vtt」</p>
               </div>
-              <div class="hint" id="split-media-info">支持自动探测 .m4a / .mp4 / .mkv 内置章节与媒体标签</div>
+              <button class="btn btn-secondary btn-sm" @click="switchView('tools')">
+                <l-icon name="Scissors" :size="13"></l-icon> 字幕拆合工具
+              </button>
+            </header>
+
+            <!-- Transparent 3-Stage Pipeline Summary Strip -->
+            <div class="pipeline-strip">
+              <button class="pipeline-node" @click="focusSettingField('set-ffmpeg')">
+                <div class="pipeline-node-top">
+                  <span class="pipeline-step-tag">
+                    <span class="pipeline-step-num">01</span> 无损分轨
+                  </span>
+                  <span class="status-dot" :class="coreReadiness.ffmpegOk ? 'ok' : 'warn'"></span>
+                </div>
+                <div class="pipeline-node-value">FFmpeg 原始流复制</div>
+                <div class="pipeline-node-meta">
+                  {{ enabledChapters.length ? ('已选 ' + enabledChapters.length + ' 轨 · 零重编码') : '等待读取章节' }}
+                </div>
+              </button>
+
+              <button class="pipeline-node" @click="switchView('transcribe')">
+                <div class="pipeline-node-top">
+                  <span class="pipeline-step-tag">
+                    <span class="pipeline-step-num">02</span> 日文转录
+                  </span>
+                  <span class="status-dot" :class="transcribeSummary.ok ? 'ok' : 'warn'"></span>
+                </div>
+                <div class="pipeline-node-value">{{ transcribeSummary.title }}</div>
+                <div class="pipeline-node-meta">{{ transcribeSummary.meta }} · 点击调整</div>
+              </button>
+
+              <button class="pipeline-node" @click="switchView('translate')">
+                <div class="pipeline-node-top">
+                  <span class="pipeline-step-tag">
+                    <span class="pipeline-step-num">03</span> AI 翻译
+                  </span>
+                  <span class="status-dot" :class="translateSummary.ok ? 'ok' : 'warn'"></span>
+                </div>
+                <div class="pipeline-node-value">{{ translateSummary.title }}</div>
+                <div class="pipeline-node-meta">{{ translateSummary.meta }} · 点击调整</div>
+              </button>
             </div>
-            <div class="field span-2">
-              <label>输出目录（留空则自动归档至作品库下的 RJ 号子文件夹）</label>
-              <div class="input-row">
-                <input type="text" id="split-outdir" placeholder="留空自动生成（例如 library/RJxxxxxx）" />
-                <button class="btn btn-secondary" data-browse="split-outdir" data-browse-mode="dir">浏览...</button>
+
+            <!-- Card 1: Source Media & Output Directory -->
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <l-icon name="FileAudio" :size="15" style="color: var(--accent-text);"></l-icon>
+                  <h3 class="panel-title">源音视频与输出位置</h3>
+                </div>
+                <span v-if="mediaDurationStr" class="badge accent mono">
+                  <l-icon name="Clock" :size="11"></l-icon> {{ mediaDurationStr }}
+                </span>
               </div>
+
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label class="field-label">
+                    <span>源音视频文件</span>
+                    <span class="field-hint">支持 .m4a / .mp3 / .flac / .wav / .mp4 / .mkv</span>
+                  </label>
+                  <div class="input-row">
+                    <input
+                      v-model="splitSource"
+                      class="input mono"
+                      placeholder="输入路径或点击浏览选择源音频 / 视频..."
+                      @keydown.enter="probeMedia"
+                    />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({
+                        mode: 'file',
+                        initialPath: splitSource,
+                        defaultFilter: 'media',
+                        onSelect: (paths) => { splitSource = paths[0]; probeMedia(); }
+                      })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                    <button class="btn btn-secondary" :disabled="probing || !splitSource.trim()" @click="probeMedia">
+                      <l-icon :name="probing ? 'Loader2' : 'RefreshCw'" :size="13" :class="{ spin: probing }"></l-icon>
+                      读取章节
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label">
+                    <span>输出目录（可选）</span>
+                    <span class="field-hint">留空则自动归档至作品库下的 RJ 号子文件夹</span>
+                  </label>
+                  <div class="input-row">
+                    <input
+                      v-model="splitOutDir"
+                      class="input mono"
+                      :placeholder="suggestedOutDir || '留空自动生成（例如 library/RJxxxxxx）'"
+                    />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({
+                        mode: 'dir',
+                        initialPath: splitOutDir || suggestedOutDir,
+                        onSelect: (paths) => { splitOutDir = paths[0]; }
+                      })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Detected Media Tags Strip (only shown when real embedded metadata exists) -->
+              <div v-if="mediaTags.album || mediaTags.artist || mediaTags.album_artist || mediaTags.title" class="media-meta-bar">
+                <span v-if="mediaTags.album" class="badge">专辑：{{ mediaTags.album }}</span>
+                <span v-if="mediaTags.artist || mediaTags.album_artist" class="badge">
+                  CV / 社团：{{ mediaTags.artist || mediaTags.album_artist }}
+                </span>
+                <span v-if="mediaTags.title" class="badge">标题：{{ mediaTags.title }}</span>
+              </div>
+            </div>
+
+            <!-- Card 2: Chapters Timeline & Editable Table -->
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <l-icon name="Layers" :size="15" style="color: var(--accent-text);"></l-icon>
+                  <h3 class="panel-title">章节时间轴与命名</h3>
+                  <span v-if="chapters.length" class="badge mono">{{ enabledChapters.length }}/{{ chapters.length }} 轨</span>
+                </div>
+                <div class="btn-group">
+                  <div class="segmented">
+                    <button
+                      class="segmented-item"
+                      :class="{ active: chapterInputMode === 'table' }"
+                      @click="chapterInputMode = 'table'"
+                    >
+                      章节列表
+                    </button>
+                    <button
+                      class="segmented-item"
+                      :class="{ active: chapterInputMode === 'paste' }"
+                      @click="chapterInputMode = 'paste'"
+                    >
+                      粘贴时间表
+                    </button>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" @click="addEmptyChapter">
+                    <l-icon name="Plus" :size="13"></l-icon> 手动加轨
+                  </button>
+                  <button v-if="chapters.length || chapterText" class="btn btn-ghost btn-sm" @click="clearChapters">
+                    <l-icon name="Trash2" :size="13"></l-icon> 清空
+                  </button>
+                </div>
+              </div>
+
+              <!-- Paste Mode Area (Auto-parses with debounce!) -->
+              <div v-if="chapterInputMode === 'paste'" style="margin-bottom: 14px;">
+                <textarea
+                  v-model="chapterText"
+                  class="textarea"
+                  rows="5"
+                  placeholder="直接粘贴网页复制的时间表（兼容 Markdown 链接、换行或同行 00:04:37 标题），输入后自动解析..."
+                  @input="onChapterTextInput"
+                ></textarea>
+                <div class="btn-group" style="margin-top: 8px; justify-content: space-between; width: 100%;">
+                  <span class="field-hint">支持实时自动解析，也可点击右侧按钮立即切换回列表编辑</span>
+                  <button class="btn btn-secondary btn-sm" @click="parseChaptersTextNow(false)">
+                    <l-icon name="Check" :size="13"></l-icon> 解析并查看列表
+                  </button>
+                </div>
+              </div>
+
+              <!-- Visual Proportional Timeline Bar -->
+              <div v-if="timelineSegments.length" class="timeline-wrap">
+                <div class="timeline-head">
+                  <span>分轨时长分布预览（悬停与下方列表联动）</span>
+                  <span v-if="hoveredChapterIdx !== null && chapters[hoveredChapterIdx]" class="mono" style="color: var(--text-primary);">
+                    #{{ String(hoveredChapterIdx + 1).padStart(2, '0') }} · {{ chapters[hoveredChapterIdx].title }} ({{ chapters[hoveredChapterIdx].duration_str }})
+                  </span>
+                </div>
+                <div class="timeline-bar">
+                  <div
+                    v-for="seg in timelineSegments"
+                    :key="seg.idx"
+                    class="timeline-seg"
+                    :class="{ hovered: hoveredChapterIdx === seg.idx, disabled: seg.chapter.enabled === false }"
+                    :style="{ width: ((seg.dur / timelineTotalDur) * 100) + '%', background: seg.color }"
+                    :title="seg.chapter.title + ' (' + seg.chapter.duration_str + ')'"
+                    @mouseenter="hoveredChapterIdx = seg.idx"
+                    @mouseleave="hoveredChapterIdx = null"
+                  ></div>
+                </div>
+              </div>
+
+              <!-- Editable Chapters Table -->
+              <div v-if="chapters.length || chapterInputMode === 'table'" class="table-shell">
+                <div v-if="chapters.length" class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th style="width: 36px;">
+                          <input
+                            type="checkbox"
+                            :checked="allChaptersSelected"
+                            @change="toggleAllChapters($event.target.checked)"
+                            title="全选 / 取消全选"
+                          />
+                        </th>
+                        <th style="width: 44px;">#</th>
+                        <th style="width: 104px;">开始时间</th>
+                        <th style="width: 96px;">结束</th>
+                        <th style="width: 86px;">时长</th>
+                        <th>章节标题（点击直接编辑，用于单轨文件名）</th>
+                        <th style="width: 40px;"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="(ch, idx) in chapters"
+                        :key="idx"
+                        :class="{ hovered: hoveredChapterIdx === idx, dimmed: ch.enabled === false }"
+                        @mouseenter="hoveredChapterIdx = idx"
+                        @mouseleave="hoveredChapterIdx = null"
+                      >
+                        <td>
+                          <input type="checkbox" v-model="ch.enabled" />
+                        </td>
+                        <td class="mono" style="color: var(--text-tertiary);">{{ String(idx + 1).padStart(2, '0') }}</td>
+                        <td>
+                          <input
+                            v-model="ch.start_str"
+                            class="inline-edit inline-edit-ts"
+                            @blur="onChapterStartEdit(ch, idx)"
+                            @keydown.enter="$event.target.blur()"
+                          />
+                        </td>
+                        <td class="mono" style="color: var(--text-tertiary); font-size: 11.5px;">{{ ch.end_str }}</td>
+                        <td class="mono" style="color: var(--text-secondary); font-size: 11.5px;">{{ ch.duration_str }}</td>
+                        <td>
+                          <div style="display: flex; align-items: center; gap: 6px;">
+                            <input v-model="ch.title" class="inline-edit" placeholder="输入章节标题..." />
+                            <span
+                              v-if="hasIllegalFilenameChars(ch.title)"
+                              title="含文件系统特殊字符，拆分时将自动替换为下划线"
+                              style="color: var(--warn); flex-shrink: 0;"
+                            >
+                              <l-icon name="AlertTriangle" :size="13"></l-icon>
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <button class="icon-btn danger" title="删除此章节" @click="removeChapter(idx)">
+                            <l-icon name="X" :size="13"></l-icon>
+                          </button>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div v-else class="empty-state">
+                  <l-icon name="Layers" :size="22"></l-icon>
+                  <div class="empty-state-title">尚未加载章节列表</div>
+                  <div class="empty-state-desc">选择带内置章节的 .m4a / .mp4 将自动探测，也可切换至「粘贴时间表」直接粘贴网页章节文本</div>
+                  <button class="btn btn-secondary btn-sm" style="margin-top: 4px;" @click="chapterInputMode = 'paste'">
+                    <l-icon name="ClipboardPaste" :size="13"></l-icon> 粘贴章节文本
+                  </button>
+                </div>
+              </div>
+
+              <!-- Primary Action Footer -->
+              <div class="action-footer">
+                <div class="action-footer-meta">
+                  <l-icon name="Info" :size="13"></l-icon>
+                  <span v-if="enabledChapters.length">
+                    将处理 <strong>{{ enabledChapters.length }}</strong> 个章节 · 输出至
+                    <span class="mono">{{ splitOutDir || suggestedOutDir || '源文件同级目录' }}</span>
+                  </span>
+                  <span v-else>请先选择音源并读取或解析章节</span>
+                </div>
+                <div class="btn-group">
+                  <button
+                    class="btn btn-secondary"
+                    :disabled="!splitSource.trim() || !enabledChapters.length"
+                    @click="runSplitMedia"
+                  >
+                    <l-icon name="Scissors" :size="14"></l-icon> 仅无损分轨
+                  </button>
+                  <button
+                    class="btn btn-primary"
+                    :disabled="!splitSource.trim() || !enabledChapters.length"
+                    @click="runPipeline"
+                  >
+                    <l-icon name="Rocket" :size="14"></l-icon> 启动一条龙流水线
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               VIEW 2: TRANSCRIBE
+               ============================================================ -->
+          <section v-else-if="activeView === 'transcribe'" class="workspace-inner">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">音视频转录</h1>
+                <p class="page-desc">支持 ChickenRice CLI（Windows CUDA + 音声优化 VAD）、跨平台 faster-whisper 与 macOS MLX 预留接口</p>
+              </div>
+              <span v-if="saveState !== 'idle'" class="save-indicator" :class="{ saved: saveState === 'saved' }">
+                <l-icon :name="saveState === 'saved' ? 'Check' : 'Loader2'" :size="12" :class="{ spin: saveState === 'saving' }"></l-icon>
+                {{ saveState === 'saved' ? '偏好已自动保存' : '正在保存...' }}
+              </span>
+            </header>
+
+            <file-queue
+              :items="trInputs"
+              kind="media"
+              title="待转录音视频队列"
+              empty-title="拖放或添加待转录的音视频 / 分轨文件夹"
+              empty-desc="支持批量选择多个单轨音频，或直接选中整个 RJ 分轨目录"
+              @update:items="trInputs = $event"
+              @add-file="openFs({
+                mode: 'multi-file',
+                defaultFilter: 'media',
+                onSelect: (paths) => paths.forEach((p) => { if (!trInputs.includes(p)) trInputs.push(p); })
+              })"
+              @add-dir="openFs({
+                mode: 'multi-dir',
+                onSelect: (paths) => paths.forEach((p) => { if (!trInputs.includes(p)) trInputs.push(p); })
+              })"
+            ></file-queue>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">转录引擎与模型</h3>
+              </div>
+
+              <!-- Visual Backend Picker -->
+              <div class="choice-grid">
+                <button
+                  class="choice-card"
+                  :class="{ active: trForm.backend === 'chickenrice_cli' }"
+                  @click="trForm.backend = 'chickenrice_cli'"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Zap" :size="14"></l-icon> ChickenRice CLI
+                    </span>
+                    <span class="badge" :class="env.chickenrice_infer?.ok ? 'ok' : 'warn'">
+                      {{ env.chickenrice_infer?.ok ? '就绪' : '未配置' }}
+                    </span>
+                  </div>
+                  <div class="choice-card-desc">Windows 推荐 · 内置 CUDA 12.8 与音声优化 ONNX VAD</div>
+                </button>
+
+                <button
+                  class="choice-card"
+                  :class="{ active: trForm.backend === 'faster_whisper' }"
+                  @click="trForm.backend = 'faster_whisper'"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Cpu" :size="14"></l-icon> faster-whisper
+                    </span>
+                    <span class="badge" :class="env.faster_whisper_py?.ok ? 'ok' : ''">
+                      {{ env.faster_whisper_py?.ok ? '就绪' : '可选依赖' }}
+                    </span>
+                  </div>
+                  <div class="choice-card-desc">纯 Python 跨平台后端 · 支持 Win/Linux/Mac CPU</div>
+                </button>
+
+                <button
+                  class="choice-card"
+                  :class="{ active: trForm.backend === 'mlx_whisper' }"
+                  @click="trForm.backend = 'mlx_whisper'"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Sparkles" :size="14"></l-icon> mlx-whisper
+                    </span>
+                    <span class="badge">{{ isMac ? '预留' : '仅 macOS' }}</span>
+                  </div>
+                  <div class="choice-card-desc">macOS Apple Silicon Metal GPU 预留接口</div>
+                </button>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label class="field-label">模型预设</label>
+                  <select v-model="trForm.model_preset" class="select" @change="onModelPresetChange">
+                    <option value="whisper_ja">whisper-ja-1.5B（日文原文转写 · 推荐再交 AI 翻）</option>
+                    <option value="chickenrice">海南鸡 v2（端到端日文直译中文）</option>
+                    <option value="custom">自定义模型路径 / HuggingFace ID</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">计算模式</label>
+                  <select v-model="trForm.mode" class="select">
+                    <option value="gpu_standard">GPU 标准模式（最高精度，推荐）</option>
+                    <option value="gpu_batch">GPU 高显存批处理加速</option>
+                    <option value="gpu_low_vram">GPU 低显存模式（int8_float16）</option>
+                    <option value="cpu">CPU 模式</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">任务类型</label>
+                  <select v-model="trForm.task" class="select">
+                    <option value="transcribe">transcribe（输出日文原文字幕）</option>
+                    <option value="translate">translate（端到端直译）</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">输出目录（留空 = 源文件同目录）</label>
+                  <div class="input-row">
+                    <input v-model="trOutDir" class="input mono" placeholder="留空 = 输出到源文件所在目录" />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({ mode: 'dir', initialPath: trOutDir, onSelect: (p) => (trOutDir = p[0]) })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="trForm.model_preset === 'custom'" class="field span-2">
+                  <label class="field-label">自定义模型目录或 HuggingFace 仓库名</label>
+                  <div class="input-row">
+                    <input v-model="trForm.custom_model" class="input mono" placeholder="/path/to/ct2-model 或 TransWithAI/whisper-ja-1.5B-ct2" />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({ mode: 'dir', initialPath: trForm.custom_model, onSelect: (p) => (trForm.custom_model = p[0]) })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-footer">
+                <div class="btn-group" style="gap: 14px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span class="field-hint">输出格式</span>
+                    <div class="chip-group">
+                      <button
+                        v-for="fmt in ['srt', 'vtt', 'lrc', 'txt']"
+                        :key="fmt"
+                        class="chip"
+                        :class="{ active: trForm.formats.includes(fmt) }"
+                        @click="toggleFormat(trForm.formats, fmt)"
+                      >
+                        .{{ fmt }}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="switch-row" @click="trForm.overwrite = !trForm.overwrite">
+                    <span class="switch-track" :class="{ on: trForm.overwrite }"></span>
+                    <span>覆盖已有字幕</span>
+                  </div>
+                </div>
+
+                <button class="btn btn-primary" :disabled="!trInputs.length" @click="startTranscribe">
+                  <l-icon name="Play" :size="14"></l-icon> 开始转录
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               VIEW 3: AI SUBTITLE TRANSLATION
+               ============================================================ -->
+          <section v-else-if="activeView === 'translate'" class="workspace-inner">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">AI 字幕翻译</h1>
+                <p class="page-desc">自动注入同目录章节元数据，支持全轨上下文前缀缓存，直出播放器同名 .vtt</p>
+              </div>
+              <span v-if="saveState !== 'idle'" class="save-indicator" :class="{ saved: saveState === 'saved' }">
+                <l-icon :name="saveState === 'saved' ? 'Check' : 'Loader2'" :size="12" :class="{ spin: saveState === 'saving' }"></l-icon>
+                {{ saveState === 'saved' ? '偏好已自动保存' : '正在保存...' }}
+              </span>
+            </header>
+
+            <file-queue
+              :items="tlInputs"
+              kind="subtitle"
+              title="待翻译字幕队列"
+              empty-title="添加日文字幕或整个分轨文件夹"
+              empty-desc="支持 .srt / .vtt / .lrc，选中分轨目录时会自动按轨道顺序批量翻译"
+              @update:items="tlInputs = $event"
+              @preview="openPreview"
+              @add-file="openFs({
+                mode: 'multi-file',
+                defaultFilter: 'sub',
+                onSelect: (paths) => paths.forEach((p) => { if (!tlInputs.includes(p)) tlInputs.push(p); })
+              })"
+              @add-dir="openFs({
+                mode: 'multi-dir',
+                onSelect: (paths) => paths.forEach((p) => { if (!tlInputs.includes(p)) tlInputs.push(p); })
+              })"
+            ></file-queue>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">翻译引擎</h3>
+                <div class="btn-group">
+                  <button class="btn btn-secondary btn-sm" :disabled="testingConn" @click="runConnectionTest">
+                    <l-icon :name="testingConn ? 'Loader2' : 'PlugZap'" :size="13" :class="{ spin: testingConn }"></l-icon>
+                    测试连通性
+                  </button>
+                  <button v-if="tlForm.engine === 'sakura_local'" class="btn btn-danger btn-sm" @click="stopLlama">
+                    <l-icon name="Square" :size="12"></l-icon> 释放显存
+                  </button>
+                </div>
+              </div>
+
+              <!-- 3 Visual Engine Cards -->
+              <div class="choice-grid">
+                <button
+                  class="choice-card"
+                  :class="{ active: tlForm.engine === 'deepseek' }"
+                  @click="selectTranslateEngine('deepseek')"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Sparkles" :size="14"></l-icon> DeepSeek API
+                    </span>
+                    <span class="badge" :class="settings.api_key_configured ? 'ok' : 'warn'">
+                      {{ settings.api_key_configured ? 'Key 已就绪' : '待填 Key' }}
+                    </span>
+                  </div>
+                  <div class="choice-card-desc">综合质量最强 · 支持全轨前缀缓存（命中率 70–90%+）</div>
+                </button>
+
+                <button
+                  class="choice-card"
+                  :class="{ active: tlForm.engine === 'sakura_local' }"
+                  @click="selectTranslateEngine('sakura_local')"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Cpu" :size="14"></l-icon> 本地 Sakura-14B
+                    </span>
+                    <span class="badge" :class="(env.llama_server?.ok && env.sakura_gguf?.ok) ? 'ok' : 'warn'">
+                      {{ (env.llama_server?.ok && env.sakura_gguf?.ok) ? '模型就绪' : '待配置' }}
+                    </span>
+                  </div>
+                  <div class="choice-card-desc">完全离线免费 · 免审查 · 自动启停 llama-server</div>
+                </button>
+
+                <button
+                  class="choice-card"
+                  :class="{ active: tlForm.engine === 'custom_api' }"
+                  @click="selectTranslateEngine('custom_api')"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="PlugZap" :size="14"></l-icon> 自定义 OpenAI 接口
+                    </span>
+                    <span class="badge">兼容协议</span>
+                  </div>
+                  <div class="choice-card-desc">接入 Ollama / OpenRouter / vLLM 或中转站</div>
+                </button>
+              </div>
+
+              <!-- Engine-Specific Essential Fields -->
+              <div class="form-grid">
+                <template v-if="tlForm.engine !== 'sakura_local'">
+                  <div class="field">
+                    <label class="field-label">模型名称</label>
+                    <input v-model="tlForm.model" class="input mono" list="deepseek-model-list" placeholder="例如 deepseek-flash" />
+                    <datalist id="deepseek-model-list">
+                      <option value="deepseek-flash"></option>
+                      <option value="deepseek-chat"></option>
+                      <option value="deepseek-reasoner"></option>
+                    </datalist>
+                  </div>
+
+                  <div class="field">
+                    <label class="field-label">
+                      <span>API Key</span>
+                      <span class="badge" :class="settings.api_key_configured ? 'ok' : ''">
+                        {{ settings.api_key_configured ? ('已配置 ' + settings.api_key_masked) : '未配置' }}
+                      </span>
+                    </label>
+                    <div class="input-row">
+                      <input
+                        v-model="tlApiKeyInput"
+                        type="password"
+                        class="input mono"
+                        autocomplete="off"
+                        placeholder="已配置时留空；填新 Key 点击保存"
+                      />
+                      <button class="btn btn-secondary" :disabled="!tlApiKeyInput.trim()" @click="saveInlineKey">保存</button>
+                    </div>
+                  </div>
+
+                  <div v-if="tlForm.engine === 'custom_api'" class="field span-2">
+                    <label class="field-label">API Base URL</label>
+                    <input v-model="tlForm.base_url" class="input mono" placeholder="https://api.openai.com/v1" />
+                  </div>
+                </template>
+
+                <template v-else>
+                  <div class="field span-2">
+                    <label class="field-label">本地 Sakura GGUF 模型路径</label>
+                    <div class="input-row">
+                      <input v-model="tlForm.gguf_path" class="input mono" placeholder="留空则使用「环境设置」里的默认 GGUF 路径" />
+                      <button
+                        class="btn btn-secondary"
+                        @click="openFs({ mode: 'file', initialPath: tlForm.gguf_path, onSelect: (p) => (tlForm.gguf_path = p[0]) })"
+                      >
+                        <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                      </button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Inline Connection Test Feedback -->
+              <div v-if="testResult" class="media-meta-bar" :style="{ borderColor: testResult.ok ? 'var(--ok-border)' : 'var(--err-border)' }">
+                <l-icon
+                  :name="testResult.ok ? 'CheckCircle2' : 'AlertCircle'"
+                  :size="14"
+                  :style="{ color: testResult.ok ? 'var(--ok)' : 'var(--err)' }"
+                ></l-icon>
+                <span v-if="testResult.ok">试翻成功：「{{ testResult.reply }}」 <span v-if="testResult.tokens" class="mono">({{ testResult.tokens }} tokens)</span></span>
+                <span v-else style="color: var(--err);">{{ testResult.error }}</span>
+              </div>
+
+              <!-- Core Output Controls -->
+              <div class="form-grid" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+                <div class="field">
+                  <label class="field-label">译文样式</label>
+                  <div class="segmented" style="width: fit-content;">
+                    <button class="segmented-item" :class="{ active: tlForm.output_style === 'zh_only' }" @click="tlForm.output_style = 'zh_only'">仅中文</button>
+                    <button class="segmented-item" :class="{ active: tlForm.output_style === 'bilingual_zh_top' }" @click="tlForm.output_style = 'bilingual_zh_top'">双语(中上)</button>
+                    <button class="segmented-item" :class="{ active: tlForm.output_style === 'bilingual_ja_top' }" @click="tlForm.output_style = 'bilingual_ja_top'">双语(日上)</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">输出格式</label>
+                  <div class="chip-group">
+                    <button
+                      v-for="fmt in ['vtt', 'srt', 'lrc', 'txt']"
+                      :key="fmt"
+                      class="chip"
+                      :class="{ active: tlForm.formats.includes(fmt) }"
+                      @click="toggleFormat(tlForm.formats, fmt)"
+                    >
+                      .{{ fmt }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <div class="btn-group" style="gap: 18px;">
+                    <div v-if="tlForm.engine !== 'sakura_local'" class="switch-row" @click="tlForm.full_track_context = !tlForm.full_track_context">
+                      <span class="switch-track" :class="{ on: tlForm.full_track_context }"></span>
+                      <span>全轨上下文缓存</span>
+                    </div>
+                    <div class="switch-row" @click="tlForm.cleanup_src_srt = !tlForm.cleanup_src_srt">
+                      <span class="switch-track" :class="{ on: tlForm.cleanup_src_srt }"></span>
+                      <span>译完清理中间 .srt</span>
+                    </div>
+                    <div class="switch-row" @click="tlForm.resume = !tlForm.resume">
+                      <span class="switch-track" :class="{ on: tlForm.resume }"></span>
+                      <span>断点续翻</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Progressive Disclosure: Advanced Options, Prompt & Glossary -->
+              <div class="accordion">
+                <button class="accordion-trigger" @click="tlAdvancedOpen = !tlAdvancedOpen">
+                  <span class="accordion-left">
+                    <l-icon :name="tlAdvancedOpen ? 'ChevronDown' : 'ChevronRight'" :size="14"></l-icon>
+                    <span>高级参数、译文风格与术语表</span>
+                  </span>
+                  <span class="accordion-summary">{{ tlAdvancedSummary }}</span>
+                </button>
+
+                <div v-if="tlAdvancedOpen" class="accordion-body">
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label class="field-label">每批翻译句数</label>
+                      <input v-model.number="tlForm.batch_size" type="number" min="1" max="40" class="input mono" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">前文参考句数</label>
+                      <input v-model.number="tlForm.context_size" type="number" min="0" max="20" class="input mono" />
+                    </div>
+                    <div class="field">
+                      <label class="field-label">文件名后缀（留空 = 同名）</label>
+                      <input v-model="tlForm.suffix" class="input mono" placeholder="例如 _deepseek" />
+                    </div>
+
+                    <div v-if="tlForm.engine === 'deepseek'" class="field span-2">
+                      <label class="field-label">API Base URL</label>
+                      <input v-model="tlForm.base_url" class="input mono" />
+                    </div>
+
+                    <div class="field" :class="{ 'span-3': tlForm.engine !== 'deepseek' }">
+                      <label class="field-label">输出目录（留空 = 原字幕同目录）</label>
+                      <div class="input-row">
+                        <input v-model="tlOutDir" class="input mono" placeholder="留空 = 原字幕同目录" />
+                        <button
+                          class="btn btn-secondary btn-sm"
+                          @click="openFs({ mode: 'dir', initialPath: tlOutDir, onSelect: (p) => (tlOutDir = p[0]) })"
+                        >
+                          <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                        </button>
+                      </div>
+                    </div>
+
+                    <div v-if="tlForm.engine !== 'sakura_local'" class="field span-3">
+                      <div class="switch-row" @click="tlForm.enable_thinking = !tlForm.enable_thinking">
+                        <span class="switch-track" :class="{ on: tlForm.enable_thinking }"></span>
+                        <span>开启思考模式（更慢且消耗额外思考 Token，默认关闭）</span>
+                      </div>
+                    </div>
+
+                    <div v-if="tlForm.engine !== 'sakura_local'" class="field span-3">
+                      <label class="field-label">译文风格预设</label>
+                      <select v-model="tlForm.style_preset" class="select" @change="onStylePresetChange">
+                        <option value="asmr_acg">日系音声 / ASMR 汉化风（细腻亲密、保留呼吸感，推荐）</option>
+                        <option value="standard">动画 / 影视标准口语风</option>
+                        <option value="custom">自定义系统提示词</option>
+                      </select>
+                    </div>
+
+                    <div v-if="tlForm.engine !== 'sakura_local'" class="field span-3">
+                      <label class="field-label">系统提示词（自动附加 JSON 编号对齐保护，不会破坏时间轴）</label>
+                      <textarea v-model="tlForm.custom_prompt" class="textarea" rows="4"></textarea>
+                    </div>
+
+                    <div class="field span-3">
+                      <label class="field-label">术语表 / 角色译名偏好（DeepSeek & Sakura 通用，每行如「先輩=学长」）</label>
+                      <textarea v-model="tlForm.glossary" class="textarea" rows="3" placeholder="一般留空即可，系统会自动从音频或章节元数据推断角色名..."></textarea>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-footer">
+                <div class="action-footer-meta">
+                  <l-icon name="Sparkles" :size="13"></l-icon>
+                  <span>{{ translateSummary.title }} · {{ translateSummary.meta }}</span>
+                </div>
+                <button class="btn btn-primary" :disabled="!tlInputs.length" @click="startTranslate">
+                  <l-icon name="Play" :size="14"></l-icon> 开始翻译字幕
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               VIEW 4: SUBTITLE TOOLS (MERGE & SPLIT SUBTITLE)
+               ============================================================ -->
+          <section v-else-if="activeView === 'tools'" class="workspace-inner">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">字幕拆合工具</h1>
+                <p class="page-desc">将分轨翻译完成的单轨字幕合并回完整整轨，或按章节时间表拆分已有整轨字幕</p>
+              </div>
+            </header>
+
+            <!-- Tool 1: Merge Chapter Subtitles -->
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <l-icon name="Layers" :size="15" style="color: var(--accent-text);"></l-icon>
+                  <h3 class="panel-title">合并分轨字幕回完整整轨</h3>
+                </div>
+                <span class="panel-sub">基于分轨目录中的 chapters.json 自动还原时间偏移</span>
+              </div>
+
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label class="field-label">分轨文件夹或 chapters.json 路径</label>
+                  <div class="input-row">
+                    <input v-model="mergeManifestPath" class="input mono" placeholder="选择包含 chapters.json 的分轨文件夹..." />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({ mode: 'dir', initialPath: mergeManifestPath, onSelect: (p) => (mergeManifestPath = p[0]) })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">匹配的分轨字幕后缀（留空 = 同名 .vtt / .srt）</label>
+                  <input v-model="mergeSuffix" class="input mono" placeholder="留空或填 _deepseek / _sakura" />
+                </div>
+
+                <div class="field">
+                  <label class="field-label">导出整轨格式</label>
+                  <div class="chip-group">
+                    <button
+                      v-for="fmt in ['vtt', 'srt', 'lrc', 'txt']"
+                      :key="fmt"
+                      class="chip"
+                      :class="{ active: mergeFormats.includes(fmt) }"
+                      @click="toggleFormat(mergeFormats, fmt)"
+                    >
+                      .{{ fmt }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="mergeOutputs.length" class="output-list" style="margin-top: 12px;">
+                <div v-for="out in mergeOutputs" :key="out" class="output-row">
+                  <span class="mono truncate">{{ splitPathParts(out).name }}</span>
+                  <div class="btn-group">
+                    <button class="btn btn-secondary btn-sm" @click="openPreview(out)">
+                      <l-icon name="Eye" :size="12"></l-icon> 预览
+                    </button>
+                    <button class="btn btn-ghost btn-sm" @click="openInFs(out)">
+                      <l-icon name="FolderOpen" :size="12"></l-icon> 定位
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="action-footer">
+                <span class="field-hint">生成的合并字幕将保存在分轨目录的上一级目录</span>
+                <button class="btn btn-primary" :disabled="merging || !mergeManifestPath.trim()" @click="runMergeSubtitles">
+                  <l-icon :name="merging ? 'Loader2' : 'Layers'" :size="14" :class="{ spin: merging }"></l-icon>
+                  开始合并
+                </button>
+              </div>
+            </div>
+
+            <!-- Tool 2: Split Existing Subtitle by Chapters -->
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <l-icon name="Scissors" :size="15" style="color: var(--accent-text);"></l-icon>
+                  <h3 class="panel-title">按章节拆分现有整轨字幕</h3>
+                </div>
+                <span class="badge" :class="enabledChapters.length ? 'ok' : 'warn'">
+                  {{ enabledChapters.length ? ('复用已加载 ' + enabledChapters.length + ' 个章节') : '尚未加载章节' }}
+                </span>
+              </div>
+
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label class="field-label">整轨字幕文件（.srt / .vtt / .lrc）</label>
+                  <div class="input-row">
+                    <input v-model="subSplitSource" class="input mono" placeholder="选择待拆分的整轨字幕..." />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({ mode: 'file', initialPath: subSplitSource, defaultFilter: 'sub', onSelect: (p) => (subSplitSource = p[0]) })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label">输出目录（留空则自动建子目录）</label>
+                  <div class="input-row">
+                    <input v-model="subSplitOutDir" class="input mono" placeholder="留空自动生成" />
+                    <button
+                      class="btn btn-secondary"
+                      @click="openFs({ mode: 'dir', initialPath: subSplitOutDir, onSelect: (p) => (subSplitOutDir = p[0]) })"
+                    >
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 浏览
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="!enabledChapters.length" class="media-meta-bar" style="margin-top: 12px;">
+                <l-icon name="Info" :size="14"></l-icon>
+                <span>当前还没有章节列表，请先前往「一条龙 / 分轨」读取音频章节或粘贴时间表。</span>
+                <button class="btn btn-secondary btn-sm" style="margin-left: auto;" @click="switchView('pipeline')">去加载章节</button>
+              </div>
+
+              <div v-if="subSplitOutputs.length" class="media-meta-bar" style="margin-top: 12px; border-color: var(--ok-border);">
+                <l-icon name="CheckCircle2" :size="14" style="color: var(--ok);"></l-icon>
+                <span>已拆分 {{ subSplitOutputs.length }} 个单轨字幕</span>
+                <div class="btn-group" style="margin-left: auto;">
+                  <button class="btn btn-secondary btn-sm" @click="handoffToTranslate(subSplitDir)">送去翻译</button>
+                  <button class="btn btn-ghost btn-sm" @click="openInFs(subSplitDir)">打开目录</button>
+                </div>
+              </div>
+
+              <div class="action-footer">
+                <div class="switch-row" @click="subSplitResetTs = !subSplitResetTs">
+                  <span class="switch-track" :class="{ on: subSplitResetTs }"></span>
+                  <span>拆字幕时每轨时间轴归零（适配单轨音频播放）</span>
+                </div>
+                <button
+                  class="btn btn-secondary"
+                  :disabled="splittingSub || !subSplitSource.trim() || !enabledChapters.length"
+                  @click="runSplitSubtitle"
+                >
+                  <l-icon :name="splittingSub ? 'Loader2' : 'Scissors'" :size="14" :class="{ spin: splittingSub }"></l-icon>
+                  拆分字幕
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               VIEW 5: TASKS HISTORY & ARTIFACTS INSPECTOR
+               ============================================================ -->
+          <section v-else-if="activeView === 'tasks'" class="workspace-inner wide">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">任务与产物</h1>
+                <p class="page-desc">查看实时进度、Token 缓存统计、历史任务日志，并一键打开目录或试听验收译文字幕</p>
+              </div>
+            </header>
+
+            <div v-if="tasks.length" class="tasks-layout">
+              <!-- Task List Rail -->
+              <div class="task-list-panel">
+                <button
+                  v-for="t in tasks"
+                  :key="t.task_id"
+                  class="task-list-item"
+                  :class="{ active: selectedTask && selectedTask.task_id === t.task_id }"
+                  @click="selectedTaskId = t.task_id"
+                >
+                  <span class="status-dot" :class="t.status === 'completed' ? 'ok' : t.status === 'failed' ? 'err' : t.status === 'cancelled' ? 'warn' : 'running'" style="margin-top: 5px;"></span>
+                  <div style="min-width: 0; flex: 1;">
+                    <div class="task-list-title truncate">{{ t.title }}</div>
+                    <div class="task-list-meta">
+                      {{ t.status }} · {{ t.percent }}% · {{ t.elapsed_s }}s
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              <!-- Selected Task Detail -->
+              <div v-if="selectedTask" class="panel" style="margin-bottom: 0;">
+                <div class="panel-header">
+                  <div class="panel-title-group">
+                    <span class="status-dot" :class="selectedTask.status === 'completed' ? 'ok' : selectedTask.status === 'failed' ? 'err' : selectedTask.status === 'cancelled' ? 'warn' : 'running'"></span>
+                    <h3 class="panel-title truncate">{{ selectedTask.title }}</h3>
+                    <span class="badge mono">{{ selectedTask.percent }}%</span>
+                  </div>
+                  <div class="btn-group">
+                    <button v-if="selectedTask.output_dir" class="btn btn-secondary btn-sm" @click="openInFs(selectedTask.output_dir)">
+                      <l-icon name="FolderOpen" :size="13"></l-icon> 打开输出目录
+                    </button>
+                    <button v-if="selectedTask.status === 'completed' && selectedTask.kind === 'split'" class="btn btn-secondary btn-sm" @click="handoffToTranscribe(selectedTask)">
+                      <l-icon name="ArrowRight" :size="13"></l-icon> 送去转录
+                    </button>
+                    <button v-if="selectedTask.status === 'completed' && selectedTask.kind === 'transcribe'" class="btn btn-secondary btn-sm" @click="handoffToTranslate(selectedTask)">
+                      <l-icon name="ArrowRight" :size="13"></l-icon> 送去翻译
+                    </button>
+                    <button v-if="selectedTask.status === 'running'" class="btn btn-danger btn-sm" @click="cancelActiveTask(selectedTask.task_id)">
+                      <l-icon name="Square" :size="12"></l-icon> 停止
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 3-Stage Stepper for Pipeline -->
+                <div v-if="selectedTask.kind === 'pipeline'" class="stepper">
+                  <div
+                    class="step-pill"
+                    :class="{
+                      done: selectedTask.status === 'completed' || selectedTask.stage_index > 1,
+                      active: selectedTask.status === 'running' && selectedTask.stage_index === 1
+                    }"
+                  >
+                    <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 1) ? 'CheckCircle2' : 'Scissors'" :size="14"></l-icon>
+                    <span>1. 无损分轨</span>
+                  </div>
+                  <div
+                    class="step-pill"
+                    :class="{
+                      done: selectedTask.status === 'completed' || selectedTask.stage_index > 2,
+                      active: selectedTask.status === 'running' && selectedTask.stage_index === 2
+                    }"
+                  >
+                    <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 2) ? 'CheckCircle2' : 'AudioLines'" :size="14"></l-icon>
+                    <span>2. 日文转录</span>
+                  </div>
+                  <div
+                    class="step-pill"
+                    :class="{
+                      done: selectedTask.status === 'completed',
+                      active: selectedTask.status === 'running' && selectedTask.stage_index === 3
+                    }"
+                  >
+                    <l-icon :name="selectedTask.status === 'completed' ? 'CheckCircle2' : 'Languages'" :size="14"></l-icon>
+                    <span>3. AI 翻译</span>
+                  </div>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 14px;">
+                  <div class="progress-track" style="flex: 1;">
+                    <div
+                      class="progress-fill"
+                      :class="{
+                        ok: selectedTask.status === 'completed',
+                        err: selectedTask.status === 'failed',
+                        indeterminate: selectedTask.status === 'running' && (!selectedTask.percent || selectedTask.percent === 0)
+                      }"
+                      :style="{ width: (selectedTask.percent || 0) + '%' }"
+                    ></div>
+                  </div>
+                  <span v-if="selectedTask.detail" class="field-hint mono">{{ selectedTask.detail }}</span>
+                  <span class="dock-progress-pct">{{ selectedTask.percent }}%</span>
+                </div>
+
+                <!-- Token & Cache Metrics Grid -->
+                <div v-if="selectedTask.usage_stats && selectedTask.usage_stats.api_calls" class="metrics-grid">
+                  <div class="metric-card">
+                    <div class="metric-label">API 请求次数</div>
+                    <div class="metric-val">{{ selectedTask.usage_stats.api_calls }}</div>
+                  </div>
+                  <div class="metric-card">
+                    <div class="metric-label">前缀缓存命中率</div>
+                    <div class="metric-val ok">{{ cacheHitPct(selectedTask.usage_stats) }}%</div>
+                  </div>
+                  <div class="metric-card">
+                    <div class="metric-label">输入 / 命中 Tokens</div>
+                    <div class="metric-val" style="font-size: 13px;">
+                      {{ (selectedTask.usage_stats.prompt_tokens || 0).toLocaleString() }} / {{ (selectedTask.usage_stats.cache_hit_tokens || 0).toLocaleString() }}
+                    </div>
+                  </div>
+                  <div class="metric-card">
+                    <div class="metric-label">总计消耗 Tokens</div>
+                    <div class="metric-val">{{ (selectedTask.usage_stats.total_tokens || 0).toLocaleString() }}</div>
+                  </div>
+                </div>
+
+                <!-- Output Files with Inline Preview & Open -->
+                <div v-if="selectedTask.outputs && selectedTask.outputs.length" style="margin-bottom: 14px;">
+                  <div class="field-label" style="margin-bottom: 6px;">
+                    <span>生成产物（{{ selectedTask.outputs.length }} 个文件）</span>
+                  </div>
+                  <div class="output-list">
+                    <div v-for="fp in selectedTask.outputs" :key="fp" class="output-row">
+                      <span style="display: inline-flex; align-items: center; gap: 7px; min-width: 0;">
+                        <l-icon :name="isSubFile(fp) ? 'Subtitles' : 'FileAudio'" :size="13" style="color: var(--accent-text);"></l-icon>
+                        <span class="mono truncate">{{ splitPathParts(fp).name }}</span>
+                      </span>
+                      <div class="btn-group">
+                        <button v-if="isSubFile(fp)" class="btn btn-secondary btn-sm" @click="openPreview(fp)">
+                          <l-icon name="Headphones" :size="12"></l-icon> 预览 / 试听
+                        </button>
+                        <button class="btn btn-ghost btn-sm" @click="openInFs(fp)">
+                          <l-icon name="ExternalLink" :size="12"></l-icon> 定位
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Logs with Level Filter -->
+                <div class="panel-header" style="margin-bottom: 8px;">
+                  <span class="field-label">运行日志</span>
+                  <div class="segmented">
+                    <button class="segmented-item" :class="{ active: logFilter === 'all' }" @click="logFilter = 'all'">全部</button>
+                    <button class="segmented-item" :class="{ active: logFilter === 'important' }" @click="logFilter = 'important'">关键步骤</button>
+                    <button class="segmented-item" :class="{ active: logFilter === 'err' }" @click="logFilter = 'err'">警告 / 错误</button>
+                  </div>
+                </div>
+                <div class="log-terminal" style="height: 260px;">
+                  <div v-for="(entry, i) in filteredLogs(selectedTask)" :key="i" class="log-line" :class="entry.level || 'log'">
+                    <span class="log-ts">[{{ entry.ts }}]</span>{{ entry.message }}
+                  </div>
+                  <div v-if="!filteredLogs(selectedTask).length" class="field-hint" style="padding: 12px 0;">暂无符合筛选条件的日志</div>
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="panel">
+              <div class="empty-state">
+                <l-icon name="Activity" :size="24"></l-icon>
+                <div class="empty-state-title">本次会话尚未运行过任务</div>
+                <div class="empty-state-desc">启动分轨、转录或翻译后，实时日志、缓存统计与可试听产物列表都将汇总在这里</div>
+                <button class="btn btn-primary btn-sm" style="margin-top: 6px;" @click="switchView('pipeline')">前往一条龙工作台</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               VIEW 6: ENVIRONMENT HEALTH & SETTINGS
+               ============================================================ -->
+          <section v-else-if="activeView === 'settings'" class="workspace-inner">
+            <header class="page-header">
+              <div>
+                <h1 class="page-title">环境体检与设置</h1>
+                <p class="page-desc">本机路径与 API 密钥仅存于本地 <code class="mono">data/settings.json</code>（已严格忽略，绝不上传或明文回传）</p>
+              </div>
+              <button class="btn btn-primary" @click="persistSettings()">
+                <l-icon name="Save" :size="14"></l-icon> 保存全部设置
+              </button>
+            </header>
+
+            <!-- Overall Readiness Banner -->
+            <div class="readiness-banner" :class="coreReadiness.allReady ? 'ok' : 'warn'">
+              <div style="display: flex; align-items: center; gap: 11px;">
+                <l-icon
+                  :name="coreReadiness.allReady ? 'ShieldCheck' : 'AlertTriangle'"
+                  :size="20"
+                  :style="{ color: coreReadiness.allReady ? 'var(--ok)' : 'var(--warn)' }"
+                ></l-icon>
+                <div>
+                  <div style="font-weight: 600; font-size: 13.5px;">
+                    {{ coreReadiness.allReady ? '核心一条龙环境已全部就绪' : '尚有核心环节未配置（满足各组任意一项即可）' }}
+                  </div>
+                  <div class="field-hint">
+                    {{ env.os }} ({{ env.arch }}) · Python {{ env.python }} · 已就绪 {{ coreReadiness.count }}/{{ coreReadiness.total }} 组
+                  </div>
+                </div>
+              </div>
+              <span class="badge" :class="coreReadiness.allReady ? 'ok' : 'warn'">
+                {{ coreReadiness.allReady ? 'Ready' : '需配置' }}
+              </span>
+            </div>
+
+            <!-- 3 Logical Environment Groups (No Irrelevant Platform Noise!) -->
+            <div class="env-groups">
+              <!-- Group 1: Core FFmpeg -->
+              <div class="env-group-card">
+                <div class="env-group-head">
+                  <span>01 基础依赖</span>
+                  <span class="badge" :class="coreReadiness.ffmpegOk ? 'ok' : 'warn'">
+                    {{ coreReadiness.ffmpegOk ? '就绪' : '必填' }}
+                  </span>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>FFmpeg</span>
+                    <span class="status-dot" :class="env.ffmpeg?.ok ? 'ok' : 'warn'"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.ffmpeg?.path || '未检测到（可自动识别 PATH 或手动指定）' }}</div>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>FFprobe</span>
+                    <span class="status-dot" :class="env.ffprobe?.ok ? 'ok' : 'warn'"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.ffprobe?.path || '未检测到' }}</div>
+                </div>
+              </div>
+
+              <!-- Group 2: Transcribe (Any 1 Ready) -->
+              <div class="env-group-card">
+                <div class="env-group-head">
+                  <span>02 转录引擎（二选一）</span>
+                  <span class="badge" :class="coreReadiness.transcribeOk ? 'ok' : 'warn'">
+                    {{ coreReadiness.transcribeOk ? '就绪' : '待选配' }}
+                  </span>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>ChickenRice CLI</span>
+                    <span class="status-dot" :class="env.chickenrice_infer?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.chickenrice_infer?.path || '未指定 infer.exe' }}</div>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>whisper-ja 模型</span>
+                    <span class="status-dot" :class="env.whisper_ja_model?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.whisper_ja_model?.path || '未指定含 model.bin 的目录' }}</div>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>faster-whisper (Python)</span>
+                    <span class="status-dot" :class="env.faster_whisper_py?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.faster_whisper_py?.ok ? '已安装' : 'uv sync --extra faster-whisper' }}</div>
+                </div>
+                <div v-if="isMac" class="env-item">
+                  <div class="env-item-row">
+                    <span>mlx-whisper (Apple Silicon)</span>
+                    <span class="status-dot" :class="env.mlx_whisper?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">macOS Metal 预留接口</div>
+                </div>
+              </div>
+
+              <!-- Group 3: Translate (Any 1 Ready) -->
+              <div class="env-group-card">
+                <div class="env-group-head">
+                  <span>03 翻译引擎（二选一）</span>
+                  <span class="badge" :class="coreReadiness.translateOk ? 'ok' : 'warn'">
+                    {{ coreReadiness.translateOk ? '就绪' : '待选配' }}
+                  </span>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>DeepSeek / OpenAI Key</span>
+                    <span class="status-dot" :class="env.api_key_configured ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ settings.api_key_masked || '未配置' }}</div>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>llama-server (本地)</span>
+                    <span class="status-dot" :class="env.llama_server?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.llama_server?.path || '未检测到 llama-server' }}</div>
+                </div>
+                <div class="env-item">
+                  <div class="env-item-row">
+                    <span>Sakura GGUF 模型</span>
+                    <span class="status-dot" :class="env.sakura_gguf?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.sakura_gguf?.path || '未指定本地 GGUF 文件' }}</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Settings Form Card -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">路径与密钥配置</h3>
+              </div>
+
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label class="field-label">默认作品库根目录（按 RJ 号自动建子文件夹）</label>
+                  <div class="input-row">
+                    <input id="set-library-dir" v-model="pathForm.default_library_dir" class="input mono" placeholder="例如 /path/to/Music/ASMR" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'dir', initialPath: pathForm.default_library_dir, onSelect: (p) => (pathForm.default_library_dir = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">FFmpeg 路径（留空自动查找 PATH / tools）</label>
+                  <div class="input-row">
+                    <input id="set-ffmpeg" v-model="pathForm.ffmpeg_path" class="input mono" placeholder="ffmpeg / ffmpeg.exe" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.ffmpeg_path, onSelect: (p) => (pathForm.ffmpeg_path = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">FFprobe 路径（留空自动查找）</label>
+                  <div class="input-row">
+                    <input id="set-ffprobe" v-model="pathForm.ffprobe_path" class="input mono" placeholder="ffprobe / ffprobe.exe" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.ffprobe_path, onSelect: (p) => (pathForm.ffprobe_path = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label">ChickenRice infer.exe 路径（Windows 推荐）</label>
+                  <div class="input-row">
+                    <input id="set-infer-exe" v-model="pathForm.infer_exe" class="input mono" placeholder="例如 /path/to/chickenrice/infer.exe" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.infer_exe, onSelect: (p) => (pathForm.infer_exe = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label">日文转录模型目录（whisper-ja-1.5B-ct2）</label>
+                  <div class="input-row">
+                    <input id="set-whisper-ja" v-model="pathForm.whisper_ja_model_dir" class="input mono" placeholder="包含 model.bin 的目录路径" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'dir', initialPath: pathForm.whisper_ja_model_dir, onSelect: (p) => (pathForm.whisper_ja_model_dir = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">llama-server 路径（本地 Sakura 推理）</label>
+                  <div class="input-row">
+                    <input id="set-llama-server" v-model="pathForm.llama_server_path" class="input mono" placeholder="llama-server.exe" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.llama_server_path, onSelect: (p) => (pathForm.llama_server_path = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label">本地 Sakura GGUF 模型路径</label>
+                  <div class="input-row">
+                    <input id="set-sakura-gguf" v-model="pathForm.sakura_gguf_path" class="input mono" placeholder="sakura-14b-qwen3-*.gguf" />
+                    <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.sakura_gguf_path, onSelect: (p) => (pathForm.sakura_gguf_path = p[0]) })">浏览</button>
+                  </div>
+                </div>
+
+                <div class="field span-2">
+                  <label class="field-label">
+                    <span>DeepSeek / OpenAI API Key</span>
+                    <span class="badge" :class="settings.api_key_configured ? 'ok' : ''">
+                      {{ settings.api_key_configured ? ('已配置 ' + settings.api_key_masked) : '未配置' }}
+                    </span>
+                  </label>
+                  <div class="input-row">
+                    <input
+                      id="set-api-key"
+                      v-model="pathForm.new_api_key"
+                      type="password"
+                      class="input mono"
+                      autocomplete="off"
+                      placeholder="输入新 Key 后点击右上角保存（后端脱敏保存，绝不明文回传前端）"
+                    />
+                    <button class="btn btn-danger" :disabled="!settings.api_key_configured" @click="clearApiKey">
+                      <l-icon name="KeyRound" :size="13"></l-icon> 清除密钥
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- ==============================================================
+             COLLAPSIBLE BOTTOM TASK DOCK (Always shows live top progress line)
+             ============================================================== -->
+        <section class="task-dock" :class="dockExpanded ? 'expanded' : 'collapsed'">
+          <!-- Persistent hairline progress bar along top edge (visible even when collapsed) -->
+          <div v-if="activeTask && (activeTask.status === 'running' || activeTask.percent > 0)" class="dock-top-progress">
+            <div
+              class="progress-fill"
+              :class="{
+                ok: activeTask.status === 'completed',
+                err: activeTask.status === 'failed',
+                indeterminate: activeTask.status === 'running' && (!activeTask.percent || activeTask.percent === 0)
+              }"
+              :style="{ width: (activeTask.percent || 0) + '%' }"
+            ></div>
+          </div>
+
+          <div class="dock-bar" @click="dockExpanded = !dockExpanded">
+            <div class="dock-left">
+              <span
+                class="status-dot"
+                :class="!activeTask ? '' : activeTask.status === 'running' ? 'running' : activeTask.status === 'completed' ? 'ok' : activeTask.status === 'failed' ? 'err' : 'warn'"
+              ></span>
+              <span class="dock-title truncate">
+                {{ activeTask ? activeTask.title : '空闲 · 等待任务' }}
+              </span>
+              <span v-if="activeTask" class="dock-meta truncate">
+                <template v-if="activeTask.detail">
+                  {{ activeTask.detail }} ·
+                </template>
+                <template v-else-if="activeTask.kind === 'pipeline' && activeTask.stage_index">
+                  步骤 {{ activeTask.stage_index }}/{{ activeTask.stage_total }} ·
+                </template>
+                {{ activeTask.percent }}%
+                <template v-if="activeTask.status === 'running' && activeTask.eta_s > 0">
+                  · 约剩 {{ Math.round(activeTask.eta_s) }}s
+                </template>
+                <template v-else-if="activeTask.elapsed_s">
+                  · {{ activeTask.elapsed_s }}s
+                </template>
+              </span>
+            </div>
+
+            <div class="dock-right" @click.stop>
+              <button
+                v-if="activeTask && activeTask.status === 'completed' && activeTask.output_dir"
+                class="btn btn-secondary btn-sm"
+                @click="openInFs(activeTask.output_dir)"
+              >
+                <l-icon name="FolderOpen" :size="12"></l-icon> 打开目录
+              </button>
+              <button
+                v-if="activeTask && activeTask.status === 'completed' && activeTask.kind === 'split'"
+                class="btn btn-secondary btn-sm"
+                @click="handoffToTranscribe(activeTask)"
+              >
+                <l-icon name="ArrowRight" :size="12"></l-icon> 去转录
+              </button>
+              <button
+                v-if="activeTask && activeTask.status === 'completed' && activeTask.kind === 'transcribe'"
+                class="btn btn-secondary btn-sm"
+                @click="handoffToTranslate(activeTask)"
+              >
+                <l-icon name="ArrowRight" :size="12"></l-icon> 去翻译
+              </button>
+              <button
+                v-if="activeTask && activeTask.status === 'running'"
+                class="btn btn-danger btn-sm"
+                @click="cancelActiveTask(activeTask.task_id)"
+              >
+                <l-icon name="Square" :size="11"></l-icon> 停止
+              </button>
+              <button
+                v-if="activeTask"
+                class="btn btn-ghost btn-sm"
+                @click="selectedTaskId = activeTask.task_id; switchView('tasks')"
+              >
+                详情
+              </button>
+              <button class="icon-btn" :title="dockExpanded ? '收起控制台' : '展开控制台'" @click="dockExpanded = !dockExpanded">
+                <l-icon :name="dockExpanded ? 'ChevronDown' : 'ChevronUp'" :size="14"></l-icon>
+              </button>
             </div>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h3>章节时间表</h3>
-            <div class="btn-group">
-              <button class="btn btn-secondary btn-sm" id="btn-parse-chapters">解析文本预览</button>
-              <button class="btn btn-ghost btn-sm" id="btn-clear-chapters">清空</button>
+          <div v-if="dockExpanded" class="dock-body">
+            <!-- Inline Pipeline Stages in Dock -->
+            <div v-if="activeTask && activeTask.kind === 'pipeline'" class="dock-stages">
+              <span
+                class="dock-stage-chip"
+                :class="{
+                  done: activeTask.status === 'completed' || activeTask.stage_index > 1,
+                  active: activeTask.status === 'running' && activeTask.stage_index === 1
+                }"
+              >1. 无损分轨</span>
+              <l-icon name="ChevronRight" :size="12"></l-icon>
+              <span
+                class="dock-stage-chip"
+                :class="{
+                  done: activeTask.status === 'completed' || activeTask.stage_index > 2,
+                  active: activeTask.status === 'running' && activeTask.stage_index === 2
+                }"
+              >2. 日文转录</span>
+              <l-icon name="ChevronRight" :size="12"></l-icon>
+              <span
+                class="dock-stage-chip"
+                :class="{
+                  done: activeTask.status === 'completed',
+                  active: activeTask.status === 'running' && activeTask.stage_index === 3
+                }"
+              >3. AI 翻译</span>
+            </div>
+
+            <div class="dock-progress-row">
+              <div class="progress-track">
+                <div
+                  class="progress-fill"
+                  :class="{
+                    ok: activeTask && activeTask.status === 'completed',
+                    err: activeTask && activeTask.status === 'failed',
+                    indeterminate: activeTask && activeTask.status === 'running' && (!activeTask.percent || activeTask.percent === 0)
+                  }"
+                  :style="{ width: (activeTask ? activeTask.percent : 0) + '%' }"
+                ></div>
+              </div>
+              <span class="dock-progress-pct">{{ activeTask ? activeTask.percent : 0 }}%</span>
+            </div>
+
+            <div v-if="activeTask && activeTask.usage_stats && activeTask.usage_stats.api_calls" class="token-inline">
+              <span>请求 <b>{{ activeTask.usage_stats.api_calls }}</b> 次</span>
+              <span>输入 <b>{{ (activeTask.usage_stats.prompt_tokens || 0).toLocaleString() }}</b></span>
+              <span>缓存命中 <b>{{ cacheHitPct(activeTask.usage_stats) }}%</b></span>
+              <span>输出 <b>{{ (activeTask.usage_stats.completion_tokens || 0).toLocaleString() }}</b></span>
+              <span>总计 <b>{{ (activeTask.usage_stats.total_tokens || 0).toLocaleString() }}</b> tokens</span>
+            </div>
+
+            <div ref="dockLogEl" class="log-terminal">
+              <template v-if="activeTask && activeTask.logs && activeTask.logs.length">
+                <div v-for="(entry, idx) in activeTask.logs" :key="idx" class="log-line" :class="entry.level || 'log'">
+                  <span class="log-ts">[{{ entry.ts }}]</span>{{ entry.message }}
+                </div>
+              </template>
+              <div v-else class="field-hint">控制台已就绪，启动任意任务后将在此实时流式输出进度与日志...</div>
             </div>
           </div>
-          <textarea id="chapter-text" rows="5" placeholder="有内置章节的文件点上方「读取元数据」会自动填充；无内置章节时直接粘贴网页复制的时间表（兼容 Markdown 链接、换行、00:04:37 标题）..."></textarea>
-
-          <div class="table-wrap" style="margin-top: 12px;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width: 48px;">#</th>
-                  <th style="width: 96px;">开始</th>
-                  <th style="width: 96px;">结束</th>
-                  <th style="width: 90px;">时长</th>
-                  <th>章节标题（直接用于单轨命名）</th>
-                </tr>
-              </thead>
-              <tbody id="chapter-tbody">
-                <tr><td colspan="5" class="empty-cell">暂无章节，请选择文件读取或粘贴时间表后解析</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="action-row">
-            <button class="btn btn-primary" id="btn-split-media">✂ 仅无损拆分音视频</button>
-            <button class="btn btn-accent" id="btn-run-pipeline">🚀 一键一条龙（分轨 → 转录 → 翻译 .vtt）</button>
-            <button class="btn btn-secondary" id="btn-split-sub">✂ 按章节拆分现有字幕</button>
-            <label class="check-inline" style="margin-left: auto;">
-              <input type="checkbox" id="split-reset-ts" checked /> 拆字幕时时间轴归零
-            </label>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 2: TRANSCRIBE -->
-      <section class="view" id="view-transcribe">
-        <header class="view-header">
-          <div>
-            <h1>音视频转录 / 直译</h1>
-            <p class="subtitle">支持 Windows ChickenRice CLI（CUDA 12.8 + 音声优化 VAD）、跨平台 faster-whisper 及 macOS MLX 预留后端</p>
-          </div>
-        </header>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>待处理音视频文件 / 文件夹（每行一个路径）</h3>
-            <div class="btn-group">
-              <button class="btn btn-secondary btn-sm" id="btn-add-tr-file">+ 添加文件</button>
-              <button class="btn btn-secondary btn-sm" id="btn-add-tr-dir">+ 添加文件夹</button>
-              <button class="btn btn-ghost btn-sm" id="btn-clear-tr-inputs">清空</button>
-            </div>
-          </div>
-          <textarea id="tr-inputs" rows="4" placeholder="粘贴音视频文件或分轨文件夹路径，每行一条..."></textarea>
-        </div>
-
-        <div class="card">
-          <div class="form-grid">
-            <div class="field">
-              <label>转录后端</label>
-              <select id="tr-backend">
-                <option value="chickenrice_cli">ChickenRice CLI (infer.exe · Windows GPU + 音声 VAD)</option>
-                <option value="faster_whisper">faster-whisper (纯 Python · 跨平台 / Mac CPU)</option>
-                <option value="mlx_whisper">mlx-whisper (macOS Apple Silicon 预留接口)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>模型预设</label>
-              <select id="tr-model-preset">
-                <option value="whisper_ja">whisper-ja-1.5B（日文原文转录，推荐再给 LLM 翻）</option>
-                <option value="chickenrice">海南鸡 v2（端到端日文直译中文）</option>
-                <option value="custom">自定义模型路径 / HuggingFace ID</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>运行模式</label>
-              <select id="tr-mode">
-                <option value="gpu_standard">GPU 标准模式（最高精度，推荐）</option>
-                <option value="gpu_batch">GPU 高显存加速模式（批处理更快）</option>
-                <option value="gpu_low_vram">GPU 低显存模式（int8_float16）</option>
-                <option value="cpu">CPU 模式</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>任务类型</label>
-              <select id="tr-task">
-                <option value="transcribe">transcribe（日文原文转写）</option>
-                <option value="translate">translate（直接翻译）</option>
-              </select>
-            </div>
-            <div class="field span-2 hidden" id="tr-custom-model-wrap">
-              <label>自定义模型目录或 HuggingFace 仓库名</label>
-              <div class="input-row">
-                <input type="text" id="tr-custom-model" placeholder="例如 /path/to/ct2-model 或 TransWithAI/whisper-ja-1.5B-ct2" />
-                <button class="btn btn-secondary" data-browse="tr-custom-model" data-browse-mode="dir">浏览...</button>
-              </div>
-            </div>
-            <div class="field span-2">
-              <label>输出目录（留空则生成在源文件同目录）</label>
-              <div class="input-row">
-                <input type="text" id="tr-outdir" placeholder="留空 = 源文件同目录" />
-                <button class="btn btn-secondary" data-browse="tr-outdir" data-browse-mode="dir">浏览...</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="options-bar">
-            <span class="label-inline">输出格式：</span>
-            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="srt" checked /> SRT</label>
-            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="vtt" /> VTT</label>
-            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="lrc" /> LRC</label>
-            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="txt" /> TXT</label>
-            <span class="divider"></span>
-            <label class="check-inline"><input type="checkbox" id="tr-overwrite" /> 覆盖已有字幕</label>
-          </div>
-
-          <div class="action-row">
-            <button class="btn btn-primary" id="btn-start-transcribe">▶ 开始转录</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 3: TRANSLATE -->
-      <section class="view" id="view-translate">
-        <header class="view-header">
-          <div>
-            <h1>AI 字幕翻译（DeepSeek / 本地 Sakura-14B）</h1>
-            <p class="subtitle">自动提取同目录章节元数据注入上下文，默认关闭思考 + 全轨前缀缓存，直出与音频同名的 .vtt</p>
-          </div>
-        </header>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>待翻译字幕文件 / 分轨文件夹（每行一个路径）</h3>
-            <div class="btn-group">
-              <button class="btn btn-secondary btn-sm" id="btn-add-tl-file">+ 添加字幕</button>
-              <button class="btn btn-secondary btn-sm" id="btn-add-tl-dir">+ 添加文件夹</button>
-              <button class="btn btn-ghost btn-sm" id="btn-clear-tl-inputs">清空</button>
-            </div>
-          </div>
-          <textarea id="tl-inputs" rows="3" placeholder="粘贴 .srt / .vtt / .lrc 或整个 RJ 分轨目录路径..."></textarea>
-        </div>
-
-        <div class="card">
-          <div class="form-grid">
-            <div class="field span-2">
-              <label>翻译引擎</label>
-              <select id="tl-engine">
-                <option value="deepseek">DeepSeek API（deepseek-flash · 全轨缓存 · 综合质量最强）</option>
-                <option value="sakura_local">本地 Sakura-14B-Qwen3（离线免费 · 免审查 · 自动启停 llama-server）</option>
-                <option value="custom_api">自定义 OpenAI 兼容接口（Ollama / OpenRouter / 其他）</option>
-              </select>
-            </div>
-
-            <!-- API fields -->
-            <div class="field tl-api-only">
-              <label>API Base URL</label>
-              <input type="text" id="tl-base-url" value="https://api.deepseek.com/v1" />
-            </div>
-            <div class="field tl-api-only">
-              <label>模型名</label>
-              <input type="text" id="tl-model" list="deepseek-models" value="deepseek-flash" />
-              <datalist id="deepseek-models">
-                <option value="deepseek-flash"></option>
-                <option value="deepseek-chat"></option>
-                <option value="deepseek-reasoner"></option>
-              </datalist>
-            </div>
-            <div class="field span-2 tl-api-only">
-              <label>API Key <span class="badge" id="tl-key-status">未配置</span></label>
-              <div class="input-row">
-                <input type="password" id="tl-api-key" placeholder="已配置时留空即可；输入新 Key 点保存或直接测试" autocomplete="off" />
-                <button class="btn btn-secondary" id="btn-save-key-inline">保存 Key</button>
-                <button class="btn btn-ghost" id="btn-test-translate">测试接口</button>
-              </div>
-            </div>
-
-            <!-- Local Sakura fields -->
-            <div class="field span-2 tl-sakura-only hidden">
-              <label>本地 Sakura GGUF 模型路径</label>
-              <div class="input-row">
-                <input type="text" id="tl-gguf" placeholder="留空则使用「环境设置」里的默认 GGUF 路径" />
-                <button class="btn btn-secondary" data-browse="tl-gguf" data-browse-mode="file">浏览...</button>
-                <button class="btn btn-ghost" id="btn-test-sakura">测试本地模型</button>
-                <button class="btn btn-danger-ghost" id="btn-stop-llama">释放显存</button>
-              </div>
-            </div>
-
-            <!-- Output controls -->
-            <div class="field">
-              <label>输出样式</label>
-              <select id="tl-output-style">
-                <option value="zh_only">仅中文（推荐）</option>
-                <option value="bilingual_zh_top">中日双语（中上日下）</option>
-                <option value="bilingual_ja_top">中日双语（日上中下）</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>文件名后缀（留空 = 同名 .vtt 自动关联音频）</label>
-              <input type="text" id="tl-suffix" placeholder="留空自动同名，或填 _deepseek / _sakura" />
-            </div>
-            <div class="field">
-              <label>每批句数 / 上文参考句数</label>
-              <div class="input-row">
-                <input type="number" id="tl-batch" min="1" max="40" value="15" />
-                <input type="number" id="tl-ctx" min="0" max="20" value="6" />
-              </div>
-            </div>
-            <div class="field">
-              <label>输出目录（留空 = 原字幕同目录）</label>
-              <div class="input-row">
-                <input type="text" id="tl-outdir" placeholder="留空 = 原字幕同目录" />
-                <button class="btn btn-secondary" data-browse="tl-outdir" data-browse-mode="dir">浏览...</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="options-bar">
-            <span class="label-inline">输出格式：</span>
-            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="vtt" checked /> VTT（推荐）</label>
-            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="srt" /> SRT</label>
-            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="lrc" /> LRC</label>
-            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="txt" /> TXT</label>
-            <span class="divider"></span>
-            <label class="check-inline tl-api-only"><input type="checkbox" id="tl-full-ctx" checked /> 全轨全文上下文（自动缓存）</label>
-            <label class="check-inline tl-api-only"><input type="checkbox" id="tl-thinking" /> 开启思考模式</label>
-            <label class="check-inline"><input type="checkbox" id="tl-cleanup-srt" checked /> 译完删中间 .srt</label>
-            <label class="check-inline"><input type="checkbox" id="tl-resume" checked /> 断点续翻</label>
-          </div>
-
-          <details class="collapsible">
-            <summary>译文风格提示词 &amp; 术语表（可选）</summary>
-            <div class="collapsible-body">
-              <div class="field">
-                <label>风格预设（DeepSeek / 通用 API）</label>
-                <select id="tl-style-preset">
-                  <option value="asmr_acg">日系音声 / ASMR 汉化风（细腻亲密、保留呼吸感，推荐）</option>
-                  <option value="standard">动画 / 影视标准口语风</option>
-                  <option value="custom">自定义系统提示词</option>
-                </select>
-              </div>
-              <div class="field" style="margin-top: 8px;">
-                <label>系统提示词（自动附加 JSON 编号对齐保护，不会破坏时间轴）</label>
-                <textarea id="tl-custom-prompt" rows="4"></textarea>
-              </div>
-              <div class="field" style="margin-top: 8px;">
-                <label>术语表 / 偏好译词（Sakura &amp; DeepSeek 通用；每行如「先輩=学长」）</label>
-                <textarea id="tl-glossary" rows="3" placeholder="一般留空即可，系统会自动从音频/章节元数据推断角色名..."></textarea>
-              </div>
-            </div>
-          </details>
-
-          <div class="action-row">
-            <button class="btn btn-primary" id="btn-start-translate">▶ 开始翻译字幕</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 4: SETTINGS & ENVIRONMENT -->
-      <section class="view" id="view-settings">
-        <header class="view-header">
-          <div>
-            <h1>环境体检与路径设置</h1>
-            <p class="subtitle">所有本机路径与 API 密钥均保存在本地 <code>data/settings.json</code>（已被 .gitignore 严格忽略，绝不上传 GitHub）</p>
-          </div>
-          <button class="btn btn-primary" id="btn-save-settings">💾 保存全部设置</button>
-        </header>
-
-        <div class="card">
-          <h3>本机组件检测状态</h3>
-          <div class="status-grid" id="env-status-grid"></div>
-        </div>
-
-        <div class="card">
-          <div class="form-grid">
-            <div class="field span-2">
-              <label>ChickenRice infer.exe 路径（Windows 推荐）</label>
-              <div class="input-row">
-                <input type="text" id="set-infer-exe" placeholder="例如 /path/to/chickenrice/infer.exe" />
-                <button class="btn btn-secondary" data-browse="set-infer-exe" data-browse-mode="file">浏览...</button>
-              </div>
-            </div>
-            <div class="field span-2">
-              <label>日文转录模型目录（whisper-ja-1.5B-ct2）</label>
-              <div class="input-row">
-                <input type="text" id="set-whisper-ja" placeholder="包含 model.bin 的目录路径" />
-                <button class="btn btn-secondary" data-browse="set-whisper-ja" data-browse-mode="dir">浏览...</button>
-              </div>
-            </div>
-            <div class="field">
-              <label>FFmpeg 路径（留空自动查找 PATH）</label>
-              <div class="input-row">
-                <input type="text" id="set-ffmpeg" placeholder="ffmpeg / ffmpeg.exe" />
-                <button class="btn btn-secondary" data-browse="set-ffmpeg" data-browse-mode="file">浏览...</button>
-              </div>
-            </div>
-            <div class="field">
-              <label>FFprobe 路径（留空自动查找）</label>
-              <div class="input-row">
-                <input type="text" id="set-ffprobe" placeholder="ffprobe / ffprobe.exe" />
-                <button class="btn btn-secondary" data-browse="set-ffprobe" data-browse-mode="file">浏览...</button>
-              </div>
-            </div>
-            <div class="field">
-              <label>llama-server 路径（本地 Sakura 推理）</label>
-              <div class="input-row">
-                <input type="text" id="set-llama-server" placeholder="llama-server / llama-server.exe" />
-                <button class="btn btn-secondary" data-browse="set-llama-server" data-browse-mode="file">浏览...</button>
-              </div>
-            </div>
-            <div class="field">
-              <label>本地 Sakura GGUF 模型路径</label>
-              <div class="input-row">
-                <input type="text" id="set-sakura-gguf" placeholder="sakura-14b-qwen3-*.gguf" />
-                <button class="btn btn-secondary" data-browse="set-sakura-gguf" data-browse-mode="file">浏览...</button>
-              </div>
-            </div>
-            <div class="field span-2">
-              <label>默认作品库根目录（拆分带 RJ 号作品时自动建子文件夹）</label>
-              <div class="input-row">
-                <input type="text" id="set-library-dir" placeholder="例如 /path/to/Music/download" />
-                <button class="btn btn-secondary" data-browse="set-library-dir" data-browse-mode="dir">浏览...</button>
-              </div>
-            </div>
-            <div class="field span-2">
-              <label>DeepSeek / OpenAI API Key <span class="badge" id="set-key-badge">未配置</span></label>
-              <div class="input-row">
-                <input type="password" id="set-api-key" placeholder="输入新的 API Key（后端脱敏保存，不会明文回传前端）" autocomplete="off" />
-                <button class="btn btn-danger-ghost" id="btn-clear-api-key">清除本地密钥</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- LIVE TASK CONSOLE (PERSISTENT BOTTOM PANEL) -->
-      <section class="task-console" id="task-console">
-        <div class="console-header">
-          <div class="console-title-row">
-            <span class="pulse-dot" id="task-dot"></span>
-            <strong id="task-title">空闲 · 等待任务</strong>
-            <span class="console-meta" id="task-meta"></span>
-          </div>
-          <div class="btn-group">
-            <button class="btn btn-secondary btn-sm hidden" id="btn-handoff-transcribe">→ 送分轨去转录</button>
-            <button class="btn btn-secondary btn-sm hidden" id="btn-handoff-translate">→ 送去字幕翻译</button>
-            <button class="btn btn-danger-ghost btn-sm hidden" id="btn-cancel-task">■ 停止任务</button>
-            <button class="btn btn-ghost btn-sm" id="btn-clear-console">清空</button>
-          </div>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="task-progress-fill" style="width: 0%;"></div>
-        </div>
-        <div class="token-strip hidden" id="token-strip"></div>
-        <div class="log-box" id="task-log-box"></div>
-      </section>
-    </main>
-  </div>
-
-  <!-- Local Filesystem Browser Modal -->
-  <div class="modal-backdrop hidden" id="fs-modal">
-    <div class="modal">
-      <div class="modal-head">
-        <h3 id="fs-modal-title">选择本地路径</h3>
-        <button class="btn btn-ghost btn-sm" id="fs-close">✕</button>
+        </section>
       </div>
-      <div class="fs-nav">
-        <button class="btn btn-secondary btn-sm" id="fs-up">↑ 上级</button>
-        <button class="btn btn-secondary btn-sm" id="fs-home">🏠 主目录</button>
-        <input type="text" id="fs-current-path" placeholder="输入目录路径按回车跳转..." />
-        <button class="btn btn-primary btn-sm" id="fs-select-current">选中当前目录</button>
+    </div>
+
+    <!-- ==================================================================
+         MODALS & TOASTS
+         ================================================================== -->
+    <fs-browser-modal
+      :open="fsModal.open"
+      :mode="fsModal.mode"
+      :initial-path="fsModal.initialPath"
+      :default-filter="fsModal.defaultFilter"
+      @close="fsModal.open = false"
+      @select="handleFsSelect"
+    ></fs-browser-modal>
+
+    <subtitle-preview-modal
+      :open="previewModal.open"
+      :file-path="previewModal.filePath"
+      @close="previewModal.open = false"
+      @open-folder="openInFs"
+    ></subtitle-preview-modal>
+
+    <command-palette-modal
+      :open="cmdOpen"
+      :commands="commands"
+      @close="cmdOpen = false"
+    ></command-palette-modal>
+
+    <div class="toast-stack">
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">
+        <l-icon :name="t.type === 'ok' ? 'CheckCircle2' : t.type === 'err' ? 'AlertCircle' : 'Info'" :size="15"></l-icon>
+        <span>{{ t.message }}</span>
       </div>
-      <div class="fs-list" id="fs-list"></div>
     </div>
   </div>
 
-  <!-- Merge Subtitles Modal -->
-  <div class="modal-backdrop hidden" id="merge-modal">
-    <div class="modal modal-sm">
-      <div class="modal-head">
-        <h3>合并分轨字幕回完整整轨</h3>
-        <button class="btn btn-ghost btn-sm" id="merge-close">✕</button>
-      </div>
-      <div class="form-grid" style="margin-top: 10px;">
-        <div class="field span-2">
-          <label>分轨文件夹或 chapters.json 路径</label>
-          <div class="input-row">
-            <input type="text" id="merge-manifest-path" placeholder="选择含 chapters.json 的分轨文件夹" />
-            <button class="btn btn-secondary" data-browse="merge-manifest-path" data-browse-mode="dir">浏览...</button>
-          </div>
-        </div>
-        <div class="field span-2">
-          <label>分轨字幕后缀（留空 = 匹配同名 .vtt / .srt）</label>
-          <input type="text" id="merge-suffix" placeholder="留空或填 _deepseek / _sakura" />
-        </div>
-      </div>
-      <div class="action-row" style="margin-top: 14px; justify-content: flex-end;">
-        <button class="btn btn-primary" id="btn-merge-submit">开始合并 (.vtt)</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="toast-container" id="toasts"></div>
+  <script src="/static/vendor/lucide.min.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

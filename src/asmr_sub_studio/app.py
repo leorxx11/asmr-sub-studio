@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import queue
 import shutil
 import string
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,7 +27,9 @@ from asmr_sub_studio.config import (
     save_settings,
 )
 from asmr_sub_studio.core.chapters import (
+    AUDIO_EXTS,
     SUBTITLE_EXTS,
+    VIDEO_EXTS,
     Chapter,
     format_hms_ms,
     merge_chapter_subtitles,
@@ -43,7 +47,9 @@ from asmr_sub_studio.core.translator import (
     DEFAULT_GENERAL_PROMPTS,
     LlamaServerManager,
     SubtitleTranslator,
+    format_vtt_ms,
     http_json,
+    parse_subtitle_file,
 )
 from asmr_sub_studio.tasks import TaskManager, TaskRecord
 
@@ -148,6 +154,8 @@ class PipelineStartPayload(BaseModel):
     chapters: list[ChapterItemPayload]
     media_tags: dict[str, str] = Field(default_factory=dict)
     transcribe_backend: str = "chickenrice_cli"
+    transcribe_model_preset: str = "whisper_ja"
+    transcribe_custom_model: str = ""
     transcribe_mode: str = "gpu_standard"
     translate_engine: str = "deepseek"
     translate_base_url: str = "https://api.deepseek.com/v1"
@@ -162,6 +170,10 @@ class PipelineStartPayload(BaseModel):
     output_style: str = "zh_only"
     formats: list[str] = Field(default_factory=lambda: ["vtt"])
     llama_auto_stop: bool = True
+
+
+class OpenPathPayload(BaseModel):
+    path: str
 
 
 def _collect_subtitle_files(raw_inputs: list[str]) -> list[Path]:
@@ -246,22 +258,60 @@ def create_app() -> FastAPI:
         }
 
     # ------------------------------------------------------------------
-    # Cross-Platform Local Filesystem Browser
+    # Cross-Platform Local Filesystem Browser, OS Open & Preview
     # ------------------------------------------------------------------
+    def _build_fs_shortcuts() -> list[dict[str, str]]:
+        shortcuts: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def _add(label: str, p: Path, icon: str) -> None:
+            try:
+                if p.exists() and p.is_dir():
+                    resolved = str(p.resolve())
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        shortcuts.append({"label": label, "path": str(p), "icon": icon})
+            except OSError:
+                pass
+
+        s = load_settings()
+        if s.default_library_dir:
+            _add("作品库", Path(s.default_library_dir), "Library")
+        home = Path.home()
+        _add("主目录", home, "Home")
+        _add("桌面", home / "Desktop", "Monitor")
+        _add("下载", home / "Downloads", "Download")
+        _add("音乐", home / "Music", "Music")
+        if sys.platform == "win32":
+            for letter in string.ascii_uppercase:
+                dp = Path(f"{letter}:\\")
+                if dp.exists():
+                    shortcuts.append({"label": f"磁盘 ({letter}:)", "path": str(dp), "icon": "HardDrive"})
+        return shortcuts
+
     @app.get("/api/fs/list")
     def list_filesystem(path: str = Query(default="")):
-        target = path.strip()
+        target = path.strip().strip('"')
+        shortcuts = _build_fs_shortcuts()
         if not target:
             if sys.platform == "win32":
                 drives = []
                 for letter in string.ascii_uppercase:
                     dp = Path(f"{letter}:\\")
                     if dp.exists():
-                        drives.append({"name": f"{letter}:\\", "path": str(dp), "is_dir": True, "size": 0})
-                return {"current": "", "parent": "", "home": str(Path.home()), "entries": drives}
+                        drives.append({"name": f"{letter}:\\", "path": str(dp), "is_dir": True, "size": 0, "ext": ""})
+                return {
+                    "current": "",
+                    "parent": "",
+                    "home": str(Path.home()),
+                    "shortcuts": shortcuts,
+                    "entries": drives,
+                }
             target = str(Path.home())
 
         p = Path(target)
+        if p.exists() and p.is_file():
+            p = p.parent
         if not p.exists() or not p.is_dir():
             raise HTTPException(status_code=400, detail=f"目录不存在：{target}")
 
@@ -272,13 +322,114 @@ def create_app() -> FastAPI:
                 try:
                     is_dir = item.is_dir()
                     size = 0 if is_dir else item.stat().st_size
-                    entries.append({"name": item.name, "path": str(item), "is_dir": is_dir, "size": size})
+                    ext = "" if is_dir else item.suffix.lower()
+                    entries.append(
+                        {"name": item.name, "path": str(item), "is_dir": is_dir, "size": size, "ext": ext}
+                    )
                 except OSError:
                     continue
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=f"无权限访问：{target}") from exc
 
-        return {"current": str(p), "parent": parent, "home": str(Path.home()), "entries": entries[:500]}
+        return {
+            "current": str(p),
+            "parent": parent,
+            "home": str(Path.home()),
+            "shortcuts": shortcuts,
+            "entries": entries[:500],
+        }
+
+    @app.post("/api/fs/open")
+    def open_in_file_manager(payload: OpenPathPayload):
+        p = Path(payload.path.strip().strip('"'))
+        if not p.exists():
+            raise HTTPException(status_code=400, detail=f"路径不存在：{p}")
+        try:
+            if sys.platform == "win32":
+                if p.is_file():
+                    subprocess.Popen(["explorer", f"/select,{p}"])
+                else:
+                    os.startfile(str(p))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                if p.is_file():
+                    subprocess.Popen(["open", "-R", str(p)])
+                else:
+                    subprocess.Popen(["open", str(p)])
+            else:
+                target_dir = p.parent if p.is_file() else p
+                subprocess.Popen(["xdg-open", str(target_dir)])
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"无法打开目录：{exc}") from exc
+        return {"ok": True, "path": str(p)}
+
+    @app.get("/api/preview/subtitle")
+    def preview_subtitle(path: str = Query(...)):
+        p = Path(path.strip().strip('"'))
+        if not p.exists() or not p.is_file():
+            raise HTTPException(status_code=404, detail=f"字幕文件不存在：{p}")
+        if p.suffix.lower() not in (SUBTITLE_EXTS | {".txt"}):
+            raise HTTPException(status_code=400, detail="仅支持预览 .vtt / .srt / .lrc / .txt 文件")
+
+        cues: list[dict[str, Any]] = []
+        if p.suffix.lower() == ".txt":
+            raw_lines = [ln.strip() for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            cues = [
+                {"index": i, "start_ms": 0, "end_ms": 0, "start_str": "", "end_str": "", "text": ln}
+                for i, ln in enumerate(raw_lines[:1500], start=1)
+            ]
+        else:
+            parsed = parse_subtitle_file(p)
+            cues = [
+                {
+                    "index": e.index,
+                    "start_ms": e.start_ms,
+                    "end_ms": e.end_ms,
+                    "start_str": format_vtt_ms(e.start_ms),
+                    "end_str": format_vtt_ms(e.end_ms),
+                    "text": e.text,
+                }
+                for e in parsed
+            ]
+
+        companion_audio: str | None = None
+        media_exts = AUDIO_EXTS | VIDEO_EXTS
+        for ext in sorted(media_exts):
+            cand = p.with_suffix(ext)
+            if cand.exists() and cand.is_file():
+                companion_audio = str(cand)
+                break
+        if companion_audio is None:
+            # Handle suffixed subtitles like `01_track_deepseek.vtt` matching `01_track.m4a`
+            stem_lower = p.stem.lower()
+            try:
+                for sibling in p.parent.iterdir():
+                    if (
+                        sibling.is_file()
+                        and sibling.suffix.lower() in media_exts
+                        and stem_lower.startswith(sibling.stem.lower())
+                    ):
+                        companion_audio = str(sibling)
+                        break
+            except OSError:
+                pass
+
+        return {
+            "path": str(p),
+            "name": p.name,
+            "format": p.suffix.lower().lstrip("."),
+            "cue_count": len(cues),
+            "cues": cues,
+            "companion_audio": companion_audio,
+        }
+
+    @app.get("/api/preview/media")
+    def preview_media(path: str = Query(...)):
+        p = Path(path.strip().strip('"'))
+        if not p.exists() or not p.is_file():
+            raise HTTPException(status_code=404, detail=f"媒体文件不存在：{p}")
+        if p.suffix.lower() not in (AUDIO_EXTS | VIDEO_EXTS):
+            raise HTTPException(status_code=400, detail="不支持预览该媒体格式")
+        return FileResponse(str(p))
 
     # ------------------------------------------------------------------
     # Chapters: Probe, Parse, Split & Merge
@@ -332,7 +483,9 @@ def create_app() -> FastAPI:
                 ffmpeg_exe=ffmpeg,
                 media_tags=payload.media_tags,
                 log_cb=rec.add_log,
-                progress_cb=lambda cur, tot: rec.set_progress(cur, tot),
+                progress_cb=lambda cur, tot: rec.set_progress(
+                    cur, tot, detail=f"已拆分 {cur}/{tot} 轨"
+                ),
                 stop_event=rec.stop_event,
             )
             rec.add_log(f"✔ 无损拆分完成：共 {len(files)} 轨（清单 {manifest.name}）", "ok")
@@ -413,7 +566,14 @@ def create_app() -> FastAPI:
                 rec.add_log("检测到本地翻译模型占用显存，已先自动关闭释放显存。", "warn")
                 llama_manager.stop()
             backend = get_transcriber_backend(req.backend)
-            outputs = backend.run(req, log_cb=rec.add_log, stop_event=rec.stop_event)
+            outputs = backend.run(
+                req,
+                log_cb=rec.add_log,
+                stop_event=rec.stop_event,
+                progress_cb=lambda pct, detail: rec.set_progress(
+                    int(round(pct)), 100, detail=detail, percent=pct
+                ),
+            )
             rec.add_log(f"✔ 转录完成，共生成 {len(outputs)} 个字幕文件。", "ok")
             out_dir = req.output_dir or (str(valid[0]) if valid[0].is_dir() else str(valid[0].parent))
             return {"outputs": outputs, "output_dir": out_dir}
@@ -505,6 +665,22 @@ def create_app() -> FastAPI:
                     prompt_mode = payload.prompt_mode
                     eff_key = api_key
 
+                file_idx_holder = [0]
+                n_files = max(1, len(files))
+
+                def _tl_batch_progress(d: int, tot: int, eta: float, stats: dict[str, int]) -> None:
+                    file_frac = (d / tot) if tot > 0 else 0.0
+                    overall_pct = ((file_idx_holder[0] + file_frac) / n_files) * 100.0
+                    prefix = f"第 {file_idx_holder[0] + 1}/{n_files} 轨 · " if n_files > 1 else ""
+                    rec.set_progress(
+                        d,
+                        tot,
+                        eta_s=eta,
+                        usage_stats=stats,
+                        detail=f"{prefix}{d}/{tot} 句",
+                        percent=min(99.5, overall_pct),
+                    )
+
                 tr = SubtitleTranslator(
                     base_url=base_url,
                     model_name=model_name,
@@ -518,7 +694,7 @@ def create_app() -> FastAPI:
                     full_track_context=payload.full_track_context,
                     ffprobe_exe=ffprobe,
                     log_cb=rec.add_log,
-                    progress_cb=lambda d, tot, eta, stats: rec.set_progress(d, tot, eta, stats),
+                    progress_cb=_tl_batch_progress,
                     stop_event=rec.stop_event,
                 )
 
@@ -531,6 +707,7 @@ def create_app() -> FastAPI:
 
                 all_written: list[Path] = []
                 for idx, fp in enumerate(files, start=1):
+                    file_idx_holder[0] = idx - 1
                     rec.add_log(f"--- [{idx}/{len(files)}] {fp.name} ---", "info")
                     target_dir = Path(out_dir_str) if out_dir_str else fp.parent
                     out_base = target_dir / f"{fp.stem}{suffix}"
@@ -592,7 +769,8 @@ def create_app() -> FastAPI:
         def _work(rec: TaskRecord) -> dict[str, Any]:
             ja_tmp = out_dir / "_ja_srt"
             try:
-                # 1. Lossless Split
+                # 1. Lossless Split (0% -> 15%)
+                rec.set_stage("split", 1, 3, detail=f"步骤 1/3 无损分轨（0/{len(chs)} 轨）")
                 rec.add_log(f"【步骤 1/3】无损分轨：{src.name} → {out_dir}", "info")
                 split_files, manifest = split_media_by_chapters(
                     media_path=src,
@@ -601,16 +779,30 @@ def create_app() -> FastAPI:
                     ffmpeg_exe=ffmpeg,
                     media_tags=payload.media_tags,
                     log_cb=rec.add_log,
+                    progress_cb=lambda cur, tot: rec.set_progress(
+                        cur,
+                        tot,
+                        detail=f"步骤 1/3 无损分轨 · {cur}/{tot} 轨",
+                        percent=(cur / max(1, tot)) * 15.0,
+                    ),
                     stop_event=rec.stop_event,
                 )
 
-                # 2. Transcribe Japanese to temp _ja_srt
+                # 2. Transcribe Japanese to temp _ja_srt (15% -> 50%)
+                rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 日文转录（共 {len(split_files)} 轨）")
+                rec.set_progress(0, len(split_files), detail=f"步骤 2/3 准备转录（共 {len(split_files)} 轨）", percent=15.0)
                 rec.add_log(f"【步骤 2/3】分轨日文转录（共 {len(split_files)} 轨）...", "info")
                 ja_tmp.mkdir(parents=True, exist_ok=True)
+                model_path = s.whisper_ja_model_dir
+                if payload.transcribe_model_preset == "custom" and payload.transcribe_custom_model.strip():
+                    model_path = payload.transcribe_custom_model.strip()
+                elif payload.transcribe_model_preset == "chickenrice":
+                    model_path = ""
+
                 t_req = TranscribeRequest(
                     inputs=[out_dir],
                     backend=payload.transcribe_backend,
-                    model_path=s.whisper_ja_model_dir,
+                    model_path=model_path,
                     task="transcribe",
                     mode=payload.transcribe_mode,
                     sub_formats=["srt"],
@@ -618,7 +810,18 @@ def create_app() -> FastAPI:
                     overwrite=True,
                     infer_exe=s.infer_exe,
                 )
-                get_transcriber_backend(t_req.backend).run(t_req, log_cb=rec.add_log, stop_event=rec.stop_event)
+
+                get_transcriber_backend(t_req.backend).run(
+                    t_req,
+                    log_cb=rec.add_log,
+                    stop_event=rec.stop_event,
+                    progress_cb=lambda pct, detail: rec.set_progress(
+                        int(round(pct)),
+                        100,
+                        detail=f"步骤 2/3 {detail}",
+                        percent=15.0 + (pct / 100.0) * 35.0,
+                    ),
+                )
 
                 ja_srts = sorted(ja_tmp.rglob("*.srt"))
                 if not ja_srts:
@@ -626,7 +829,9 @@ def create_app() -> FastAPI:
                 # Copy chapters.json alongside temp srts so metadata auto-injects
                 shutil.copy2(manifest, ja_srts[0].parent / "chapters.json")
 
-                # 3. Translate each track to target VTT in out_dir
+                # 3. Translate each track to target VTT in out_dir (50% -> 100%)
+                rec.set_stage("translate", 3, 3, detail=f"步骤 3/3 AI 翻译（共 {len(ja_srts)} 轨）")
+                rec.set_progress(0, len(ja_srts), detail="步骤 3/3 AI 翻译准备中...", percent=50.0)
                 rec.add_log(f"【步骤 3/3】按轨全上下文翻译（共 {len(ja_srts)} 轨）...", "info")
                 if payload.translate_engine == "sakura_local":
                     llama_manager.port = s.llama_port
@@ -646,6 +851,22 @@ def create_app() -> FastAPI:
                     prompt_mode = "general_json"
                     eff_key = api_key
 
+                track_idx_holder = [0]
+                n_tracks = max(1, len(ja_srts))
+
+                def _tl_progress(d: int, tot: int, eta: float, stats: dict[str, int]) -> None:
+                    track_frac = (d / tot) if tot > 0 else 0.0
+                    overall_frac = (track_idx_holder[0] + track_frac) / n_tracks
+                    pct = 50.0 + overall_frac * 50.0
+                    rec.set_progress(
+                        d,
+                        tot,
+                        eta_s=eta,
+                        usage_stats=stats,
+                        detail=f"步骤 3/3 AI 翻译 · 第 {track_idx_holder[0] + 1}/{n_tracks} 轨 ({d}/{tot} 句)",
+                        percent=min(99.5, pct),
+                    )
+
                 tr = SubtitleTranslator(
                     base_url=base_url,
                     model_name=model_name,
@@ -659,12 +880,13 @@ def create_app() -> FastAPI:
                     full_track_context=payload.full_track_context,
                     ffprobe_exe=ffprobe,
                     log_cb=rec.add_log,
-                    progress_cb=lambda d, tot, eta, stats: rec.set_progress(d, tot, eta, stats),
+                    progress_cb=_tl_progress,
                     stop_event=rec.stop_event,
                 )
 
                 all_written: list[Path] = []
                 for idx, fp in enumerate(ja_srts, start=1):
+                    track_idx_holder[0] = idx - 1
                     rec.add_log(f"翻译 [{idx}/{len(ja_srts)}] {fp.stem}", "info")
                     written = tr.translate_file(
                         input_path=fp,

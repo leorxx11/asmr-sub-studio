@@ -1,776 +1,1187 @@
-const $ = (id) => document.getElementById(id);
+/**
+ * ASMR Sub Studio — Vue 3 Root Application (Linear Minimalist Cool UI)
+ */
+import {
+  computed,
+  createApp,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "./vendor/vue.esm-browser.prod.js";
+import { api } from "./js/api.js";
+import {
+  CommandPaletteModal,
+  FileQueue,
+  FsBrowserModal,
+  LIcon,
+  SubtitlePreviewModal,
+} from "./js/components.js";
+import {
+  debounce,
+  formatHms,
+  hasIllegalFilenameChars,
+  isSubFile,
+  parseHmsToMs,
+  splitPathParts,
+  stripQuotes,
+  timelineColor,
+} from "./js/utils.js";
 
-const state = {
-  settings: {},
-  env: {},
-  defaultPrompts: {},
-  chapters: [],
-  mediaDurationMs: null,
-  mediaTags: {},
-  activeTaskId: null,
-  activeEventSource: null,
-  lastOutputDir: "",
-  lastOutputs: [],
-  fsTargetInput: null,
-  fsMode: "file", // file | dir | append-file | append-dir
-  fsCurrent: "",
-  fsParent: "",
-  fsHome: "",
-};
+const app = createApp({
+  components: {
+    LIcon,
+    FileQueue,
+    FsBrowserModal,
+    SubtitlePreviewModal,
+    CommandPaletteModal,
+  },
+  setup() {
+    // =========================================================================
+    // Shell State: Navigation, Theme, Modals, Toasts
+    // =========================================================================
+    const activeView = ref("pipeline");
+    const mobileNavOpen = ref(false);
+    const theme = ref(localStorage.getItem("asmr-studio-theme") || "dark");
+    const cmdOpen = ref(false);
+    const dockExpanded = ref(false);
+    const dockLogEl = ref(null);
+    const toasts = ref([]);
+    const saveState = ref("idle"); // idle | saving | saved
+    let hydrated = false;
 
-function toast(msg, type = "info") {
-  const el = document.createElement("div");
-  el.className = `toast ${type}`;
-  el.textContent = msg;
-  $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), 3600);
-}
-
-async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.detail || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
-// =========================================================================
-// Navigation
-// =========================================================================
-document.querySelectorAll(".nav-item").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-    btn.classList.add("active");
-    $(`view-${btn.dataset.view}`).classList.add("active");
-  });
-});
-
-function switchView(name) {
-  const btn = document.querySelector(`.nav-item[data-view="${name}"]`);
-  if (btn) btn.click();
-}
-
-// =========================================================================
-// Load & Apply Settings / Environment
-// =========================================================================
-async function loadSettings() {
-  try {
-    const data = await api("/api/settings");
-    state.settings = data.settings;
-    state.env = data.env;
-    state.defaultPrompts = data.default_prompts || {};
-    renderSettings();
-    renderEnv();
-  } catch (err) {
-    toast(`加载设置失败: ${err.message}`, "err");
-  }
-}
-
-function renderEnv() {
-  const e = state.env;
-  $("app-env-badge").textContent = `${e.os || ""} · Python ${e.python || ""}`;
-
-  const items = [
-    ["FFmpeg", e.ffmpeg?.ok, e.ffmpeg?.path || "未检测到（Mac 可 brew install ffmpeg）"],
-    ["FFprobe", e.ffprobe?.ok, e.ffprobe?.path || "未检测到"],
-    ["ChickenRice CLI", e.chickenrice_infer?.ok, e.chickenrice_infer?.path || "未配置 infer.exe"],
-    ["whisper-ja 模型", e.whisper_ja_model?.ok, e.whisper_ja_model?.path || "未配置模型目录"],
-    ["faster-whisper", e.faster_whisper_py?.ok, "uv sync --extra faster-whisper"],
-    ["mlx-whisper (Mac)", e.mlx_whisper?.ok, "macOS Apple Silicon 预留接口"],
-    ["llama-server", e.llama_server?.ok, e.llama_server?.path || "本地 Sakura 推理后端"],
-    ["Sakura GGUF", e.sakura_gguf?.ok, e.sakura_gguf?.path || "未配置本地模型"],
-    ["API 密钥", e.api_key_configured, state.settings.api_key_masked || "未配置"],
-  ];
-
-  const miniKeys = [
-    ["FFmpeg", e.ffmpeg?.ok],
-    ["转录", e.chickenrice_infer?.ok || e.faster_whisper_py?.ok],
-    ["API", e.api_key_configured],
-    ["Sakura", e.llama_server?.ok && e.sakura_gguf?.ok],
-  ];
-  $("sidebar-env-dots").innerHTML = miniKeys
-    .map(([k, ok]) => `<span class="pill ${ok ? "ok" : "warn"}">${ok ? "●" : "○"} ${k}</span>`)
-    .join("");
-
-  $("env-status-grid").innerHTML = items
-    .map(
-      ([name, ok, desc]) => `
-      <div class="status-card">
-        <div class="status-card-head">
-          <span>${name}</span>
-          <span class="pill ${ok ? "ok" : "warn"}">${ok ? "就绪" : "未就绪"}</span>
-        </div>
-        <div class="status-card-path">${escapeHtml(desc || "")}</div>
-      </div>`
-    )
-    .join("");
-}
-
-function renderSettings() {
-  const s = state.settings;
-  $("set-infer-exe").value = s.infer_exe || "";
-  $("set-whisper-ja").value = s.whisper_ja_model_dir || "";
-  $("set-ffmpeg").value = s.ffmpeg_path || "";
-  $("set-ffprobe").value = s.ffprobe_path || "";
-  $("set-llama-server").value = s.llama_server_path || "";
-  $("set-sakura-gguf").value = s.sakura_gguf_path || "";
-  $("set-library-dir").value = s.default_library_dir || "";
-
-  const keyLabel = s.api_key_configured ? `已配置 (${s.api_key_masked})` : "未配置";
-  for (const id of ["tl-key-status", "set-key-badge"]) {
-    const el = $(id);
-    el.textContent = keyLabel;
-    el.className = `badge ${s.api_key_configured ? "ok" : ""}`;
-  }
-
-  // Transcribe defaults
-  $("tr-backend").value = s.transcribe_backend || "chickenrice_cli";
-  $("tr-model-preset").value = s.transcribe_model_preset || "whisper_ja";
-  $("tr-mode").value = s.transcribe_mode || "gpu_standard";
-  $("tr-task").value = s.transcribe_task || "transcribe";
-  $("tr-custom-model").value = s.transcribe_custom_model || "";
-  $("tr-overwrite").checked = Boolean(s.transcribe_overwrite);
-  toggleCustomModelField();
-
-  // Translate defaults
-  $("tl-engine").value = s.translate_engine || "deepseek";
-  $("tl-base-url").value = s.translate_base_url || "https://api.deepseek.com/v1";
-  $("tl-model").value = s.translate_model || "deepseek-flash";
-  $("tl-gguf").value = s.sakura_gguf_path || "";
-  $("tl-output-style").value = s.translate_output_style || "zh_only";
-  $("tl-suffix").value = s.translate_suffix || "";
-  $("tl-batch").value = s.translate_batch_size ?? 15;
-  $("tl-ctx").value = s.translate_context_size ?? 6;
-  $("tl-full-ctx").checked = s.translate_full_track_context !== false;
-  $("tl-thinking").checked = Boolean(s.translate_enable_thinking);
-  $("tl-cleanup-srt").checked = s.translate_cleanup_src_srt !== false;
-  $("tl-resume").checked = s.translate_resume !== false;
-  $("tl-style-preset").value = s.translate_style_preset || "asmr_acg";
-  $("tl-custom-prompt").value =
-    s.translate_custom_prompt || state.defaultPrompts[s.translate_style_preset || "asmr_acg"] || "";
-  $("tl-glossary").value = s.translate_glossary || "";
-
-  const fmts = new Set(s.translate_formats || ["vtt"]);
-  document.querySelectorAll(".tl-fmt").forEach((cb) => (cb.checked = fmts.has(cb.value)));
-
-  refreshTranslateEngineUI();
-}
-
-async function saveAllSettings(extra = {}) {
-  const payload = {
-    settings: {
-      infer_exe: $("set-infer-exe").value.trim(),
-      whisper_ja_model_dir: $("set-whisper-ja").value.trim(),
-      ffmpeg_path: $("set-ffmpeg").value.trim(),
-      ffprobe_path: $("set-ffprobe").value.trim(),
-      llama_server_path: $("set-llama-server").value.trim(),
-      sakura_gguf_path: $("set-sakura-gguf").value.trim() || $("tl-gguf").value.trim(),
-      default_library_dir: $("set-library-dir").value.trim(),
-      transcribe_backend: $("tr-backend").value,
-      transcribe_model_preset: $("tr-model-preset").value,
-      transcribe_custom_model: $("tr-custom-model").value.trim(),
-      transcribe_mode: $("tr-mode").value,
-      transcribe_task: $("tr-task").value,
-      transcribe_overwrite: $("tr-overwrite").checked,
-      translate_engine: $("tl-engine").value,
-      translate_base_url: $("tl-base-url").value.trim(),
-      translate_model: $("tl-model").value.trim(),
-      translate_style_preset: $("tl-style-preset").value,
-      translate_custom_prompt: $("tl-custom-prompt").value.trim(),
-      translate_glossary: $("tl-glossary").value.trim(),
-      translate_enable_thinking: $("tl-thinking").checked,
-      translate_full_track_context: $("tl-full-ctx").checked,
-      translate_batch_size: Number($("tl-batch").value || 15),
-      translate_context_size: Number($("tl-ctx").value || 6),
-      translate_output_style: $("tl-output-style").value,
-      translate_suffix: $("tl-suffix").value.trim(),
-      translate_formats: [...document.querySelectorAll(".tl-fmt:checked")].map((x) => x.value),
-      translate_cleanup_src_srt: $("tl-cleanup-srt").checked,
-      translate_resume: $("tl-resume").checked,
-    },
-    ...extra,
-  };
-  const newKey = extra.new_api_key ?? ($("set-api-key").value.trim() || null);
-  if (newKey) payload.new_api_key = newKey;
-
-  const data = await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
-  state.settings = data.settings;
-  state.env = data.env;
-  $("set-api-key").value = "";
-  $("tl-api-key").value = "";
-  renderSettings();
-  renderEnv();
-}
-
-$("btn-save-settings").addEventListener("click", async () => {
-  try {
-    await saveAllSettings();
-    toast("设置已保存到本地 data/settings.json", "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btn-clear-api-key").addEventListener("click", async () => {
-  try {
-    await saveAllSettings({ clear_api_key: true, new_api_key: null });
-    toast("已清除本地保存的 API 密钥", "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btn-save-key-inline").addEventListener("click", async () => {
-  const k = $("tl-api-key").value.trim();
-  if (!k) return toast("请先输入 API Key", "err");
-  try {
-    await saveAllSettings({ new_api_key: k });
-    toast("API Key 已安全保存到本地", "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-// =========================================================================
-// Chapter Split & One-Click Pipeline
-// =========================================================================
-function renderChapters(chapters) {
-  state.chapters = chapters || [];
-  const tb = $("chapter-tbody");
-  if (!state.chapters.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="empty-cell">暂无章节</td></tr>';
-    return;
-  }
-  tb.innerHTML = state.chapters
-    .map(
-      (c) => `
-      <tr>
-        <td>${String(c.index).padStart(2, "0")}</td>
-        <td>${escapeHtml(c.start_str)}</td>
-        <td>${escapeHtml(c.end_str)}</td>
-        <td>${escapeHtml(c.duration_str)}</td>
-        <td>${escapeHtml(c.title)}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-async function probeMedia() {
-  const path = $("split-source").value.trim();
-  if (!path) return toast("请先选择或输入源文件路径", "err");
-  try {
-    const data = await api("/api/chapters/probe", { method: "POST", body: JSON.stringify({ path }) });
-    state.mediaDurationMs = data.duration_ms;
-    state.mediaTags = data.tags || {};
-    $("split-media-info").textContent = data.duration_str
-      ? `总时长 ${data.duration_str} · 检测到 ${data.chapters.length} 个内置章节 · 建议输出：${data.suggested_output_dir}`
-      : `文件：${data.name}`;
-    if (!$("split-outdir").value.trim() && data.suggested_output_dir) {
-      $("split-outdir").placeholder = data.suggested_output_dir;
+    function applyTheme(t) {
+      theme.value = t;
+      document.documentElement.dataset.theme = t;
+      localStorage.setItem("asmr-studio-theme", t);
     }
-    if (data.chapters.length) {
-      $("chapter-text").value = data.chapters.map((c) => `${c.start_str} ${c.title}`).join("\n");
-      renderChapters(data.chapters);
-      toast(`已自动读取 ${data.chapters.length} 个内置章节`, "ok");
-    } else {
-      toast("该文件未包含内置章节，可直接粘贴网页章节文本解析");
+
+    function toggleTheme() {
+      applyTheme(theme.value === "dark" ? "light" : "dark");
     }
-  } catch (err) {
-    toast(err.message, "err");
-  }
-}
 
-$("btn-probe-media").addEventListener("click", probeMedia);
-
-$("btn-parse-chapters").addEventListener("click", async () => {
-  const text = $("chapter-text").value.trim();
-  if (!text) return toast("请先粘贴章节时间表", "err");
-  try {
-    const data = await api("/api/chapters/parse", {
-      method: "POST",
-      body: JSON.stringify({ text, total_duration_ms: state.mediaDurationMs }),
-    });
-    renderChapters(data.chapters);
-    toast(`成功解析 ${data.chapters.length} 个章节`, "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btn-clear-chapters").addEventListener("click", () => {
-  $("chapter-text").value = "";
-  renderChapters([]);
-});
-
-$("btn-split-media").addEventListener("click", async () => {
-  const src = $("split-source").value.trim();
-  if (!src) return toast("请先选择源文件", "err");
-  if (!state.chapters.length) return toast("请先读取或解析章节列表", "err");
-  try {
-    const res = await api("/api/chapters/split-media", {
-      method: "POST",
-      body: JSON.stringify({
-        source_path: src,
-        output_dir: $("split-outdir").value.trim(),
-        chapters: state.chapters,
-        media_tags: state.mediaTags,
-      }),
-    });
-    attachTask(res.task_id);
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btn-split-sub").addEventListener("click", async () => {
-  const src = $("split-source").value.trim();
-  if (!src) return toast("请先选择整轨字幕文件", "err");
-  if (!state.chapters.length) return toast("请先解析章节列表", "err");
-  try {
-    const res = await api("/api/chapters/split-subtitle", {
-      method: "POST",
-      body: JSON.stringify({
-        source_path: src,
-        output_dir: $("split-outdir").value.trim(),
-        chapters: state.chapters,
-        reset_timestamps: $("split-reset-ts").checked,
-      }),
-    });
-    state.lastOutputDir = res.output_dir;
-    toast(`已拆分 ${res.files.length} 个单轨字幕到 ${res.output_dir}`, "ok");
-    $("btn-handoff-translate").classList.remove("hidden");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-$("btn-run-pipeline").addEventListener("click", async () => {
-  const src = $("split-source").value.trim();
-  if (!src) return toast("请先选择源音视频文件", "err");
-  if (!state.chapters.length) return toast("请先读取或解析章节列表", "err");
-  try {
-    const res = await api("/api/pipeline/start", {
-      method: "POST",
-      body: JSON.stringify({
-        source_path: src,
-        output_dir: $("split-outdir").value.trim(),
-        chapters: state.chapters,
-        media_tags: state.mediaTags,
-        transcribe_backend: $("tr-backend").value,
-        transcribe_mode: $("tr-mode").value,
-        translate_engine: $("tl-engine").value,
-        translate_base_url: $("tl-base-url").value.trim(),
-        translate_model: $("tl-model").value.trim(),
-        new_api_key: $("tl-api-key").value.trim() || null,
-        custom_system_prompt: $("tl-custom-prompt").value.trim(),
-        glossary: $("tl-glossary").value.trim(),
-        enable_thinking: $("tl-thinking").checked,
-        full_track_context: $("tl-full-ctx").checked,
-        batch_size: Number($("tl-batch").value || 15),
-        context_size: Number($("tl-ctx").value || 6),
-        output_style: $("tl-output-style").value,
-        formats: [...document.querySelectorAll(".tl-fmt:checked")].map((x) => x.value),
-      }),
-    });
-    attachTask(res.task_id);
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-// Merge Modal
-$("btn-merge-open").addEventListener("click", () => {
-  if (state.lastOutputDir && !$("merge-manifest-path").value.trim()) {
-    $("merge-manifest-path").value = state.lastOutputDir;
-  }
-  $("merge-modal").classList.remove("hidden");
-});
-$("merge-close").addEventListener("click", () => $("merge-modal").classList.add("hidden"));
-$("btn-merge-submit").addEventListener("click", async () => {
-  const p = $("merge-manifest-path").value.trim();
-  if (!p) return toast("请先选择分轨目录或 chapters.json", "err");
-  try {
-    const res = await api("/api/chapters/merge", {
-      method: "POST",
-      body: JSON.stringify({
-        chapters_json_path: p,
-        suffix: $("merge-suffix").value.trim(),
-        write_vtt: true,
-      }),
-    });
-    $("merge-modal").classList.add("hidden");
-    toast(`合并完成：${res.outputs[0]}`, "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-// =========================================================================
-// Transcribe Tab
-// =========================================================================
-function toggleCustomModelField() {
-  $("tr-custom-model-wrap").classList.toggle("hidden", $("tr-model-preset").value !== "custom");
-}
-$("tr-model-preset").addEventListener("change", () => {
-  toggleCustomModelField();
-  const p = $("tr-model-preset").value;
-  if (p === "whisper_ja") $("tr-task").value = "transcribe";
-  if (p === "chickenrice") $("tr-task").value = "translate";
-});
-
-$("btn-add-tr-file").addEventListener("click", () => openFsModal("tr-inputs", "append-file"));
-$("btn-add-tr-dir").addEventListener("click", () => openFsModal("tr-inputs", "append-dir"));
-$("btn-clear-tr-inputs").addEventListener("click", () => ($("tr-inputs").value = ""));
-
-$("btn-start-transcribe").addEventListener("click", async () => {
-  const inputs = $("tr-inputs").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  if (!inputs.length) return toast("请至少添加一个文件或文件夹", "err");
-  const fmts = [...document.querySelectorAll(".tr-fmt:checked")].map((x) => x.value);
-  if (!fmts.length) return toast("请至少勾选一种输出格式", "err");
-  try {
-    const res = await api("/api/transcribe/start", {
-      method: "POST",
-      body: JSON.stringify({
-        inputs,
-        backend: $("tr-backend").value,
-        model_preset: $("tr-model-preset").value,
-        custom_model_path: $("tr-custom-model").value.trim(),
-        task: $("tr-task").value,
-        mode: $("tr-mode").value,
-        sub_formats: fmts,
-        output_dir: $("tr-outdir").value.trim(),
-        overwrite: $("tr-overwrite").checked,
-      }),
-    });
-    attachTask(res.task_id);
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-// =========================================================================
-// Translate Tab
-// =========================================================================
-function refreshTranslateEngineUI() {
-  const eng = $("tl-engine").value;
-  const isSakura = eng === "sakura_local";
-  document.querySelectorAll(".tl-api-only").forEach((el) => el.classList.toggle("hidden", isSakura));
-  document.querySelectorAll(".tl-sakura-only").forEach((el) => el.classList.toggle("hidden", !isSakura));
-}
-
-$("tl-engine").addEventListener("change", () => {
-  const eng = $("tl-engine").value;
-  if (eng === "deepseek") {
-    $("tl-base-url").value = "https://api.deepseek.com/v1";
-    $("tl-model").value = "deepseek-flash";
-    $("tl-batch").value = 15;
-    $("tl-ctx").value = 6;
-  } else if (eng === "sakura_local") {
-    $("tl-batch").value = 10;
-    $("tl-ctx").value = 6;
-  }
-  refreshTranslateEngineUI();
-});
-
-$("tl-style-preset").addEventListener("change", () => {
-  const key = $("tl-style-preset").value;
-  if (state.defaultPrompts[key]) {
-    $("tl-custom-prompt").value = state.defaultPrompts[key];
-  }
-});
-
-$("btn-add-tl-file").addEventListener("click", () => openFsModal("tl-inputs", "append-file"));
-$("btn-add-tl-dir").addEventListener("click", () => openFsModal("tl-inputs", "append-dir"));
-$("btn-clear-tl-inputs").addEventListener("click", () => ($("tl-inputs").value = ""));
-
-async function runConnectionTest() {
-  const eng = $("tl-engine").value;
-  toast("正在测试接口连通性...", "info");
-  try {
-    const res = await api("/api/translate/test", {
-      method: "POST",
-      body: JSON.stringify({
-        engine: eng,
-        base_url: $("tl-base-url").value.trim(),
-        model: $("tl-model").value.trim(),
-        new_api_key: $("tl-api-key").value.trim() || null,
-        enable_thinking: $("tl-thinking").checked,
-        gguf_path: $("tl-gguf").value.trim(),
-      }),
-    });
-    const tok = res.usage?.total_tokens ? ` (${res.usage.total_tokens} tokens)` : "";
-    toast(`连通成功！试翻：「${res.reply}」${tok}`, "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-}
-
-$("btn-test-translate").addEventListener("click", runConnectionTest);
-$("btn-test-sakura").addEventListener("click", runConnectionTest);
-
-$("btn-stop-llama").addEventListener("click", async () => {
-  await api("/api/translate/stop-llama", { method: "POST" });
-  toast("已关闭本地 llama-server 并释放显存", "ok");
-});
-
-$("btn-start-translate").addEventListener("click", async () => {
-  const inputs = $("tl-inputs").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  if (!inputs.length) return toast("请至少添加一个字幕文件或文件夹", "err");
-  const fmts = [...document.querySelectorAll(".tl-fmt:checked")].map((x) => x.value);
-  if (!fmts.length) return toast("请至少勾选一种输出格式", "err");
-  const eng = $("tl-engine").value;
-  try {
-    const res = await api("/api/translate/start", {
-      method: "POST",
-      body: JSON.stringify({
-        inputs,
-        engine: eng,
-        base_url: $("tl-base-url").value.trim(),
-        model: $("tl-model").value.trim(),
-        new_api_key: $("tl-api-key").value.trim() || null,
-        prompt_mode: eng === "sakura_local" ? "sakura_v2" : "general_json",
-        custom_system_prompt: $("tl-custom-prompt").value.trim(),
-        glossary: $("tl-glossary").value.trim(),
-        enable_thinking: $("tl-thinking").checked,
-        full_track_context: $("tl-full-ctx").checked,
-        batch_size: Number($("tl-batch").value || 15),
-        context_size: Number($("tl-ctx").value || 6),
-        output_style: $("tl-output-style").value,
-        suffix: $("tl-suffix").value.trim(),
-        output_dir: $("tl-outdir").value.trim(),
-        formats: fmts,
-        cleanup_src_srt: $("tl-cleanup-srt").checked,
-        resume: $("tl-resume").checked,
-        gguf_path: $("tl-gguf").value.trim(),
-      }),
-    });
-    attachTask(res.task_id);
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-// =========================================================================
-// Live Task Console & SSE
-// =========================================================================
-function appendConsoleLog(entry) {
-  const box = $("task-log-box");
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
-  const div = document.createElement("div");
-  div.className = `log-line ${entry.level || "log"}`;
-  div.innerHTML = `<span class="log-ts">[${escapeHtml(entry.ts || "")}]</span>${escapeHtml(entry.message || "")}`;
-  box.appendChild(div);
-  if (atBottom) box.scrollTop = box.scrollHeight;
-}
-
-function renderUsageStats(stats) {
-  const strip = $("token-strip");
-  if (!stats || !stats.api_calls) {
-    strip.classList.add("hidden");
-    return;
-  }
-  const hitPct = stats.prompt_tokens > 0 ? ((stats.cache_hit_tokens * 100) / stats.prompt_tokens).toFixed(1) : "0.0";
-  strip.classList.remove("hidden");
-  strip.innerHTML = `
-    <span>请求: <b>${stats.api_calls}</b> 次</span>
-    <span>输入: <b>${stats.prompt_tokens.toLocaleString()}</b></span>
-    <span>缓存命中: <b>${stats.cache_hit_tokens.toLocaleString()} (${hitPct}%)</b></span>
-    <span>输出: <b>${stats.completion_tokens.toLocaleString()}</b> (思考 ${stats.reasoning_tokens.toLocaleString()})</span>
-    <span>总计: <b>${stats.total_tokens.toLocaleString()}</b> tokens</span>
-  `;
-}
-
-function renderTaskSnapshot(snap) {
-  $("task-title").textContent = snap.title;
-  $("task-dot").className = `pulse-dot ${snap.status}`;
-  $("task-progress-fill").style.width = `${snap.percent || 0}%`;
-
-  const metaParts = [];
-  if (snap.total > 0) metaParts.push(`${snap.done}/${snap.total} (${snap.percent}%)`);
-  if (snap.status === "running" && snap.eta_s > 0) metaParts.push(`预计剩 ${Math.round(snap.eta_s)}s`);
-  metaParts.push(`耗时 ${snap.elapsed_s}s`);
-  $("task-meta").textContent = metaParts.join(" · ");
-
-  const running = snap.status === "running";
-  $("btn-cancel-task").classList.toggle("hidden", !running);
-  renderUsageStats(snap.usage_stats);
-
-  if (snap.status === "completed") {
-    state.lastOutputDir = snap.output_dir || state.lastOutputDir;
-    state.lastOutputs = snap.outputs || [];
-    $("btn-handoff-transcribe").classList.toggle("hidden", snap.kind !== "split");
-    $("btn-handoff-translate").classList.toggle("hidden", snap.kind !== "transcribe");
-  }
-}
-
-function attachTask(taskId) {
-  if (state.activeEventSource) {
-    state.activeEventSource.close();
-    state.activeEventSource = null;
-  }
-  state.activeTaskId = taskId;
-  $("task-log-box").innerHTML = "";
-  $("btn-handoff-transcribe").classList.add("hidden");
-  $("btn-handoff-translate").classList.add("hidden");
-
-  const es = new EventSource(`/api/tasks/${taskId}/events`);
-  state.activeEventSource = es;
-
-  es.addEventListener("snapshot", (ev) => {
-    const snap = JSON.parse(ev.data);
-    renderTaskSnapshot(snap);
-    (snap.logs || []).forEach(appendConsoleLog);
-  });
-
-  es.addEventListener("log", (ev) => {
-    appendConsoleLog(JSON.parse(ev.data));
-  });
-
-  es.addEventListener("progress", (ev) => {
-    const p = JSON.parse(ev.data);
-    $("task-progress-fill").style.width = `${p.percent || 0}%`;
-    const meta = [`${p.done}/${p.total} (${p.percent}%)`];
-    if (p.eta_s > 0) meta.push(`预计剩 ${Math.round(p.eta_s)}s`);
-    $("task-meta").textContent = meta.join(" · ");
-    if (p.usage_stats) renderUsageStats(p.usage_stats);
-  });
-
-  es.addEventListener("done", (ev) => {
-    const snap = JSON.parse(ev.data);
-    renderTaskSnapshot(snap);
-    es.close();
-    state.activeEventSource = null;
-    if (snap.status === "completed") toast(`完成：${snap.title}`, "ok");
-    else if (snap.status === "failed") toast(`失败：${snap.error}`, "err");
-  });
-}
-
-$("btn-cancel-task").addEventListener("click", async () => {
-  if (!state.activeTaskId) return;
-  await api(`/api/tasks/${state.activeTaskId}/cancel`, { method: "POST" });
-  toast("已发送停止信号", "info");
-});
-
-$("btn-clear-console").addEventListener("click", () => {
-  $("task-log-box").innerHTML = "";
-});
-
-$("btn-handoff-transcribe").addEventListener("click", () => {
-  if (!state.lastOutputDir) return;
-  $("tr-inputs").value = state.lastOutputDir;
-  switchView("transcribe");
-  toast("已将分轨目录载入转录页", "ok");
-});
-
-$("btn-handoff-translate").addEventListener("click", () => {
-  if (state.lastOutputDir) $("tl-inputs").value = state.lastOutputDir;
-  else if (state.lastOutputs.length) $("tl-inputs").value = state.lastOutputs.join("\n");
-  switchView("translate");
-  toast("已载入字幕翻译页", "ok");
-});
-
-// =========================================================================
-// Local Filesystem Browser Modal
-// =========================================================================
-document.querySelectorAll("[data-browse]").forEach((btn) => {
-  btn.addEventListener("click", () => openFsModal(btn.dataset.browse, btn.dataset.browseMode || "file"));
-});
-
-async function openFsModal(targetInputId, mode) {
-  state.fsTargetInput = targetInputId;
-  state.fsMode = mode;
-  const isDirOnly = mode === "dir" || mode === "append-dir";
-  $("fs-modal-title").textContent = isDirOnly ? "选择本地文件夹" : "选择本地文件";
-  $("fs-select-current").classList.toggle("hidden", !isDirOnly);
-  $("fs-modal").classList.remove("hidden");
-
-  const existing = $(targetInputId).value.split(/\r?\n/)[0]?.trim() || "";
-  await loadFsDir(existing);
-}
-
-async function loadFsDir(path) {
-  try {
-    let data;
-    try {
-      data = await api(`/api/fs/list?path=${encodeURIComponent(path || "")}`);
-    } catch {
-      data = await api("/api/fs/list?path=");
+    function toast(message, type = "info", duration = 3400) {
+      const id = Date.now() + Math.random();
+      toasts.value.push({ id, message, type });
+      setTimeout(() => {
+        toasts.value = toasts.value.filter((t) => t.id !== id);
+      }, duration);
     }
-    state.fsCurrent = data.current;
-    state.fsParent = data.parent;
-    state.fsHome = data.home;
-    $("fs-current-path").value = data.current;
 
-    const list = $("fs-list");
-    list.innerHTML = "";
-    data.entries.forEach((ent) => {
-      const row = document.createElement("div");
-      row.className = "fs-item";
-      const icon = ent.is_dir ? "📁" : "📄";
-      const sizeTxt = ent.is_dir ? "" : formatBytes(ent.size);
-      row.innerHTML = `<span>${icon} ${escapeHtml(ent.name)}</span><span class="fs-size">${sizeTxt}</span>`;
-      row.addEventListener("click", () => {
-        if (ent.is_dir) {
-          loadFsDir(ent.path);
-        } else if (state.fsMode === "file" || state.fsMode === "append-file") {
-          applyFsSelection(ent.path);
+    function switchView(view) {
+      activeView.value = view;
+      mobileNavOpen.value = false;
+    }
+
+    // =========================================================================
+    // Settings & Environment State
+    // =========================================================================
+    const settings = ref({});
+    const env = ref({});
+    const defaultPrompts = ref({});
+
+    const pathForm = reactive({
+      infer_exe: "",
+      whisper_ja_model_dir: "",
+      ffmpeg_path: "",
+      ffprobe_path: "",
+      llama_server_path: "",
+      sakura_gguf_path: "",
+      default_library_dir: "",
+      new_api_key: "",
+    });
+
+    const trForm = reactive({
+      backend: "chickenrice_cli",
+      model_preset: "whisper_ja",
+      custom_model: "",
+      mode: "gpu_standard",
+      task: "transcribe",
+      formats: ["srt"],
+      overwrite: false,
+    });
+
+    const tlForm = reactive({
+      engine: "deepseek",
+      base_url: "https://api.deepseek.com/v1",
+      model: "deepseek-flash",
+      gguf_path: "",
+      output_style: "zh_only",
+      suffix: "",
+      batch_size: 15,
+      context_size: 6,
+      formats: ["vtt"],
+      full_track_context: true,
+      enable_thinking: false,
+      cleanup_src_srt: true,
+      resume: true,
+      style_preset: "asmr_acg",
+      custom_prompt: "",
+      glossary: "",
+    });
+
+    const isMac = computed(() => (env.value.os || "").toLowerCase() === "darwin");
+
+    const coreReadiness = computed(() => {
+      const e = env.value;
+      const ffmpegOk = Boolean(e.ffmpeg?.ok && e.ffprobe?.ok);
+      const transcribeOk = Boolean(
+        e.chickenrice_infer?.ok || e.faster_whisper_py?.ok || (isMac.value && e.mlx_whisper?.ok)
+      );
+      const translateOk = Boolean(
+        e.api_key_configured || (e.llama_server?.ok && e.sakura_gguf?.ok)
+      );
+      const count = [ffmpegOk, transcribeOk, translateOk].filter(Boolean).length;
+      return {
+        ffmpegOk,
+        transcribeOk,
+        translateOk,
+        count,
+        total: 3,
+        allReady: count === 3,
+      };
+    });
+
+    function hydrateFromSettings(s) {
+      hydrated = false;
+      settings.value = s || {};
+      pathForm.infer_exe = s.infer_exe || "";
+      pathForm.whisper_ja_model_dir = s.whisper_ja_model_dir || "";
+      pathForm.ffmpeg_path = s.ffmpeg_path || "";
+      pathForm.ffprobe_path = s.ffprobe_path || "";
+      pathForm.llama_server_path = s.llama_server_path || "";
+      pathForm.sakura_gguf_path = s.sakura_gguf_path || "";
+      pathForm.default_library_dir = s.default_library_dir || "";
+
+      trForm.backend = s.transcribe_backend || "chickenrice_cli";
+      trForm.model_preset = s.transcribe_model_preset || "whisper_ja";
+      trForm.custom_model = s.transcribe_custom_model || "";
+      trForm.mode = s.transcribe_mode || "gpu_standard";
+      trForm.task = s.transcribe_task || "transcribe";
+      trForm.formats = Array.isArray(s.transcribe_formats) && s.transcribe_formats.length
+        ? [...s.transcribe_formats]
+        : ["srt"];
+      trForm.overwrite = Boolean(s.transcribe_overwrite);
+
+      tlForm.engine = s.translate_engine || "deepseek";
+      tlForm.base_url = s.translate_base_url || "https://api.deepseek.com/v1";
+      tlForm.model = s.translate_model || "deepseek-flash";
+      tlForm.gguf_path = s.sakura_gguf_path || "";
+      tlForm.output_style = s.translate_output_style || "zh_only";
+      tlForm.suffix = s.translate_suffix || "";
+      tlForm.batch_size = s.translate_batch_size ?? 15;
+      tlForm.context_size = s.translate_context_size ?? 6;
+      tlForm.formats = Array.isArray(s.translate_formats) && s.translate_formats.length
+        ? [...s.translate_formats]
+        : ["vtt"];
+      tlForm.full_track_context = s.translate_full_track_context !== false;
+      tlForm.enable_thinking = Boolean(s.translate_enable_thinking);
+      tlForm.cleanup_src_srt = s.translate_cleanup_src_srt !== false;
+      tlForm.resume = s.translate_resume !== false;
+      tlForm.style_preset = s.translate_style_preset || "asmr_acg";
+      tlForm.custom_prompt =
+        s.translate_custom_prompt ||
+        defaultPrompts.value[tlForm.style_preset] ||
+        "";
+      tlForm.glossary = s.translate_glossary || "";
+
+      nextTick(() => {
+        hydrated = true;
+      });
+    }
+
+    async function loadSettings() {
+      try {
+        const data = await api.getSettings();
+        defaultPrompts.value = data.default_prompts || {};
+        env.value = data.env || {};
+        hydrateFromSettings(data.settings || {});
+      } catch (err) {
+        toast(`加载设置失败: ${err.message}`, "err");
+      }
+    }
+
+    function buildSettingsPayload(extra = {}) {
+      const payload = {
+        settings: {
+          infer_exe: pathForm.infer_exe.trim(),
+          whisper_ja_model_dir: pathForm.whisper_ja_model_dir.trim(),
+          ffmpeg_path: pathForm.ffmpeg_path.trim(),
+          ffprobe_path: pathForm.ffprobe_path.trim(),
+          llama_server_path: pathForm.llama_server_path.trim(),
+          sakura_gguf_path: pathForm.sakura_gguf_path.trim() || tlForm.gguf_path.trim(),
+          default_library_dir: pathForm.default_library_dir.trim(),
+          transcribe_backend: trForm.backend,
+          transcribe_model_preset: trForm.model_preset,
+          transcribe_custom_model: trForm.custom_model.trim(),
+          transcribe_mode: trForm.mode,
+          transcribe_task: trForm.task,
+          transcribe_formats: [...trForm.formats],
+          transcribe_overwrite: trForm.overwrite,
+          translate_engine: tlForm.engine,
+          translate_base_url: tlForm.base_url.trim(),
+          translate_model: tlForm.model.trim(),
+          translate_style_preset: tlForm.style_preset,
+          translate_custom_prompt: tlForm.custom_prompt.trim(),
+          translate_glossary: tlForm.glossary.trim(),
+          translate_enable_thinking: tlForm.enable_thinking,
+          translate_full_track_context: tlForm.full_track_context,
+          translate_batch_size: Number(tlForm.batch_size || 15),
+          translate_context_size: Number(tlForm.context_size || 6),
+          translate_output_style: tlForm.output_style,
+          translate_suffix: tlForm.suffix.trim(),
+          translate_formats: [...tlForm.formats],
+          translate_cleanup_src_srt: tlForm.cleanup_src_srt,
+          translate_resume: tlForm.resume,
+        },
+        ...extra,
+      };
+      const newKey = extra.new_api_key !== undefined
+        ? extra.new_api_key
+        : (pathForm.new_api_key.trim() || null);
+      if (newKey) payload.new_api_key = newKey;
+      return payload;
+    }
+
+    async function persistSettings({ silent = false, extra = {} } = {}) {
+      saveState.value = "saving";
+      try {
+        const data = await api.saveSettings(buildSettingsPayload(extra));
+        settings.value = data.settings;
+        env.value = data.env;
+        pathForm.new_api_key = "";
+        tlApiKeyInput.value = "";
+        if (extra.clear_api_key || extra.new_api_key) {
+          pathForm.sakura_gguf_path = data.settings.sakura_gguf_path || "";
+        }
+        saveState.value = "saved";
+        if (!silent) toast("设置已保存到本地 data/settings.json", "ok");
+        setTimeout(() => {
+          if (saveState.value === "saved") saveState.value = "idle";
+        }, 2000);
+      } catch (err) {
+        saveState.value = "idle";
+        toast(err.message, "err");
+      }
+    }
+
+    const debouncedAutoSave = debounce(() => {
+      if (hydrated) persistSettings({ silent: true });
+    }, 650);
+
+    watch([trForm, tlForm], () => {
+      if (hydrated) debouncedAutoSave();
+    }, { deep: true });
+
+    async function clearApiKey() {
+      await persistSettings({
+        silent: true,
+        extra: { clear_api_key: true, new_api_key: null },
+      });
+      toast("已清除本地保存的 API 密钥", "ok");
+    }
+
+    // =========================================================================
+    // View 1: Pipeline & Chapter Split
+    // =========================================================================
+    const splitSource = ref("");
+    const splitOutDir = ref("");
+    const suggestedOutDir = ref("");
+    const probing = ref(false);
+    const mediaDurationMs = ref(null);
+    const mediaDurationStr = ref("");
+    const mediaTags = ref({});
+    const chapterInputMode = ref("table"); // table | paste
+    const chapterText = ref("");
+    const chapters = ref([]);
+    const hoveredChapterIdx = ref(null);
+
+    const enabledChapters = computed(() =>
+      chapters.value.filter((c) => c.enabled !== false)
+    );
+
+    const allChaptersSelected = computed(
+      () => chapters.value.length > 0 && enabledChapters.value.length === chapters.value.length
+    );
+
+    const timelineSegments = computed(() => {
+      if (!chapters.value.length) return [];
+      const fallbackTotal = chapters.value.length * 60000;
+      const inferredTotal =
+        mediaDurationMs.value ||
+        chapters.value[chapters.value.length - 1]?.end_ms ||
+        (chapters.value[chapters.value.length - 1]?.start_ms || 0) + 60000 ||
+        fallbackTotal;
+
+      return chapters.value.map((ch, idx) => {
+        const nextStart =
+          ch.end_ms ??
+          chapters.value[idx + 1]?.start_ms ??
+          inferredTotal;
+        const dur = Math.max(1000, nextStart - (ch.start_ms || 0));
+        return {
+          idx,
+          chapter: ch,
+          dur,
+          color: timelineColor(idx),
+        };
+      });
+    });
+
+    const timelineTotalDur = computed(() =>
+      timelineSegments.value.reduce((acc, seg) => acc + seg.dur, 0) || 1
+    );
+
+    function toggleAllChapters(checked) {
+      chapters.value.forEach((c) => {
+        c.enabled = checked;
+      });
+    }
+
+    function normalizeChapters(list) {
+      return (list || []).map((c, idx) => ({
+        index: idx + 1,
+        start_ms: c.start_ms ?? 0,
+        end_ms: c.end_ms ?? null,
+        start_str: c.start_str || formatHms(c.start_ms ?? 0),
+        end_str: c.end_str || formatHms(c.end_ms),
+        duration_str:
+          c.duration_str ||
+          (c.end_ms != null ? formatHms(Math.max(0, c.end_ms - (c.start_ms ?? 0))) : "—"),
+        title: c.title || `Track ${idx + 1}`,
+        enabled: c.enabled !== false,
+      }));
+    }
+
+    function onChapterStartEdit(ch, idx) {
+      const ms = parseHmsToMs(ch.start_str);
+      if (ms === null) {
+        ch.start_str = formatHms(ch.start_ms);
+        return;
+      }
+      ch.start_ms = ms;
+      ch.start_str = formatHms(ms);
+      // Sync previous chapter's end_ms to this start_ms
+      if (idx > 0) {
+        const prev = chapters.value[idx - 1];
+        prev.end_ms = ms;
+        prev.end_str = formatHms(ms);
+        prev.duration_str = formatHms(Math.max(0, ms - prev.start_ms));
+      }
+      ch.duration_str =
+        ch.end_ms != null ? formatHms(Math.max(0, ch.end_ms - ch.start_ms)) : "—";
+    }
+
+    function addEmptyChapter() {
+      const last = chapters.value[chapters.value.length - 1];
+      const startMs = last ? (last.end_ms ?? last.start_ms + 60000) : 0;
+      chapters.value.push({
+        index: chapters.value.length + 1,
+        start_ms: startMs,
+        end_ms: mediaDurationMs.value && mediaDurationMs.value > startMs ? mediaDurationMs.value : null,
+        start_str: formatHms(startMs),
+        end_str: formatHms(mediaDurationMs.value && mediaDurationMs.value > startMs ? mediaDurationMs.value : null),
+        duration_str:
+          mediaDurationMs.value && mediaDurationMs.value > startMs
+            ? formatHms(mediaDurationMs.value - startMs)
+            : "—",
+        title: `Track ${chapters.value.length + 1}`,
+        enabled: true,
+      });
+    }
+
+    function removeChapter(idx) {
+      chapters.value.splice(idx, 1);
+      chapters.value.forEach((c, i) => {
+        c.index = i + 1;
+      });
+    }
+
+    async function probeMedia() {
+      const p = stripQuotes(splitSource.value);
+      if (!p) return toast("请先选择或输入源音视频路径", "err");
+      splitSource.value = p;
+      probing.value = true;
+      try {
+        const data = await api.probeMedia(p);
+        mediaDurationMs.value = data.duration_ms;
+        mediaDurationStr.value = data.duration_str || "";
+        mediaTags.value = data.tags || {};
+        suggestedOutDir.value = data.suggested_output_dir || "";
+        if (data.chapters?.length) {
+          chapters.value = normalizeChapters(data.chapters);
+          chapterText.value = data.chapters
+            .map((c) => `${c.start_str} ${c.title}`)
+            .join("\n");
+          chapterInputMode.value = "table";
+          toast(`已自动读取 ${data.chapters.length} 个内置章节`, "ok");
+        } else {
+          chapterInputMode.value = "paste";
+          toast("该文件不含内置章节，可直接粘贴网页时间表自动解析", "info");
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        probing.value = false;
+      }
+    }
+
+    async function parseChaptersTextNow(silent = false) {
+      const txt = chapterText.value.trim();
+      if (!txt) {
+        if (!silent) toast("请先粘贴章节时间表", "err");
+        return;
+      }
+      try {
+        const data = await api.parseChapters(txt, mediaDurationMs.value);
+        chapters.value = normalizeChapters(data.chapters);
+        if (!silent) {
+          toast(`已解析 ${data.chapters.length} 个章节`, "ok");
+          if (data.chapters.length) chapterInputMode.value = "table";
+        }
+      } catch (err) {
+        if (!silent) toast(err.message, "err");
+      }
+    }
+
+    const debouncedParseChapters = debounce(() => {
+      if (chapterText.value.trim()) parseChaptersTextNow(true);
+    }, 450);
+
+    function onChapterTextInput() {
+      debouncedParseChapters();
+    }
+
+    function clearChapters() {
+      chapterText.value = "";
+      chapters.value = [];
+    }
+
+    function buildActiveChaptersPayload() {
+      return enabledChapters.value.map((c, idx) => ({
+        index: idx + 1,
+        start_ms: c.start_ms,
+        end_ms: c.end_ms,
+        title: c.title.trim() || `Track ${idx + 1}`,
+      }));
+    }
+
+    async function runSplitMedia() {
+      const src = stripQuotes(splitSource.value);
+      if (!src) return toast("请先选择源音视频文件", "err");
+      const chPayload = buildActiveChaptersPayload();
+      if (!chPayload.length) return toast("请至少保留一个有效章节", "err");
+      try {
+        const res = await api.splitMedia({
+          source_path: src,
+          output_dir: stripQuotes(splitOutDir.value),
+          chapters: chPayload,
+          media_tags: mediaTags.value,
+        });
+        attachTask(res.task_id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    async function runPipeline() {
+      const src = stripQuotes(splitSource.value);
+      if (!src) return toast("请先选择源音视频文件", "err");
+      const chPayload = buildActiveChaptersPayload();
+      if (!chPayload.length) return toast("请至少保留一个有效章节", "err");
+      if (!tlForm.formats.length) return toast("请至少在翻译设置中勾选一种输出格式", "err");
+      try {
+        const res = await api.startPipeline({
+          source_path: src,
+          output_dir: stripQuotes(splitOutDir.value),
+          chapters: chPayload,
+          media_tags: mediaTags.value,
+          transcribe_backend: trForm.backend,
+          transcribe_model_preset: trForm.model_preset,
+          transcribe_custom_model: trForm.custom_model.trim(),
+          transcribe_mode: trForm.mode,
+          translate_engine: tlForm.engine,
+          translate_base_url: tlForm.base_url.trim(),
+          translate_model: tlForm.model.trim(),
+          new_api_key: tlApiKeyInput.value.trim() || null,
+          custom_system_prompt: tlForm.custom_prompt.trim(),
+          glossary: tlForm.glossary.trim(),
+          enable_thinking: tlForm.enable_thinking,
+          full_track_context: tlForm.full_track_context,
+          batch_size: Number(tlForm.batch_size || 15),
+          context_size: Number(tlForm.context_size || 6),
+          output_style: tlForm.output_style,
+          formats: [...tlForm.formats],
+        });
+        attachTask(res.task_id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    // Pipeline transparent summary labels
+    const transcribeSummary = computed(() => {
+      const backendMap = {
+        chickenrice_cli: "ChickenRice",
+        faster_whisper: "faster-whisper",
+        mlx_whisper: "mlx-whisper",
+      };
+      const presetMap = {
+        whisper_ja: "whisper-ja",
+        chickenrice: "海南鸡 v2",
+        custom: "自定义模型",
+      };
+      const modeMap = {
+        gpu_standard: "GPU 标准",
+        gpu_batch: "GPU 批处理",
+        gpu_low_vram: "GPU 低显存",
+        cpu: "CPU",
+      };
+      return {
+        title: `${backendMap[trForm.backend] || trForm.backend} · ${presetMap[trForm.model_preset] || trForm.model_preset}`,
+        meta: `${modeMap[trForm.mode] || trForm.mode} · ${trForm.task === "transcribe" ? "日文转写" : "端到端直译"}`,
+        ok:
+          trForm.backend === "chickenrice_cli"
+            ? Boolean(env.value.chickenrice_infer?.ok)
+            : trForm.backend === "faster_whisper"
+            ? Boolean(env.value.faster_whisper_py?.ok)
+            : Boolean(env.value.mlx_whisper?.ok),
+      };
+    });
+
+    const translateSummary = computed(() => {
+      const styleMap = {
+        zh_only: "仅中文",
+        bilingual_zh_top: "双语(中上)",
+        bilingual_ja_top: "双语(日上)",
+      };
+      const fmts = tlForm.formats.map((f) => `.${f}`).join(" ");
+      if (tlForm.engine === "sakura_local") {
+        return {
+          title: "本地 Sakura-14B",
+          meta: `${styleMap[tlForm.output_style]} · ${fmts || ".vtt"}`,
+          ok: Boolean(env.value.llama_server?.ok && env.value.sakura_gguf?.ok),
+        };
+      }
+      return {
+        title: `${tlForm.engine === "deepseek" ? "DeepSeek" : "自定义 API"} · ${tlForm.model || "未填模型"}`,
+        meta: `${styleMap[tlForm.output_style]} · ${fmts || ".vtt"}${tlForm.full_track_context ? " · 缓存" : ""}`,
+        ok: tlForm.engine === "deepseek" ? Boolean(env.value.api_key_configured || tlApiKeyInput.value.trim()) : Boolean(tlForm.base_url.trim()),
+      };
+    });
+
+    // =========================================================================
+    // View 2: Transcribe
+    // =========================================================================
+    const trInputs = ref([]);
+    const trOutDir = ref("");
+
+    function onModelPresetChange() {
+      if (trForm.model_preset === "whisper_ja") trForm.task = "transcribe";
+      if (trForm.model_preset === "chickenrice") trForm.task = "translate";
+    }
+
+    function toggleFormat(arr, fmt) {
+      const idx = arr.indexOf(fmt);
+      if (idx >= 0) {
+        if (arr.length > 1) arr.splice(idx, 1);
+      } else {
+        arr.push(fmt);
+      }
+    }
+
+    async function startTranscribe() {
+      if (!trInputs.value.length) return toast("请至少添加一个音视频文件或文件夹", "err");
+      if (!trForm.formats.length) return toast("请至少选择一种输出格式", "err");
+      try {
+        const res = await api.startTranscribe({
+          inputs: [...trInputs.value],
+          backend: trForm.backend,
+          model_preset: trForm.model_preset,
+          custom_model_path: trForm.custom_model.trim(),
+          task: trForm.task,
+          mode: trForm.mode,
+          sub_formats: [...trForm.formats],
+          output_dir: stripQuotes(trOutDir.value),
+          overwrite: trForm.overwrite,
+        });
+        attachTask(res.task_id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    // =========================================================================
+    // View 3: Translate
+    // =========================================================================
+    const tlInputs = ref([]);
+    const tlOutDir = ref("");
+    const tlApiKeyInput = ref("");
+    const tlAdvancedOpen = ref(false);
+    const testingConn = ref(false);
+    const testResult = ref(null);
+
+    function selectTranslateEngine(eng) {
+      tlForm.engine = eng;
+      testResult.value = null;
+      if (eng === "deepseek") {
+        tlForm.base_url = "https://api.deepseek.com/v1";
+        tlForm.model = "deepseek-flash";
+        tlForm.batch_size = 15;
+        tlForm.context_size = 6;
+      } else if (eng === "sakura_local") {
+        tlForm.batch_size = 10;
+        tlForm.context_size = 6;
+      }
+    }
+
+    function onStylePresetChange() {
+      if (defaultPrompts.value[tlForm.style_preset]) {
+        tlForm.custom_prompt = defaultPrompts.value[tlForm.style_preset];
+      }
+    }
+
+    const tlAdvancedSummary = computed(() => {
+      const presetName =
+        tlForm.style_preset === "asmr_acg"
+          ? "ASMR汉化风"
+          : tlForm.style_preset === "standard"
+          ? "标准口语"
+          : "自定义提示词";
+      const parts = [`${tlForm.batch_size}句/批`, `上文${tlForm.context_size}句`, presetName];
+      if (tlForm.engine !== "sakura_local") {
+        parts.push(tlForm.enable_thinking ? "思考开" : "思考关");
+      }
+      if (tlForm.suffix) parts.push(`后缀 ${tlForm.suffix}`);
+      return parts.join(" · ");
+    });
+
+    async function saveInlineKey() {
+      const k = tlApiKeyInput.value.trim();
+      if (!k) return toast("请先输入 API Key", "err");
+      await persistSettings({ silent: true, extra: { new_api_key: k } });
+      toast("API Key 已脱敏保存到本地", "ok");
+    }
+
+    async function runConnectionTest() {
+      testingConn.value = true;
+      testResult.value = null;
+      try {
+        const res = await api.testTranslate({
+          engine: tlForm.engine,
+          base_url: tlForm.base_url.trim(),
+          model: tlForm.model.trim(),
+          new_api_key: tlApiKeyInput.value.trim() || null,
+          enable_thinking: tlForm.enable_thinking,
+          gguf_path: tlForm.gguf_path.trim(),
+        });
+        testResult.value = {
+          ok: true,
+          reply: res.reply,
+          tokens: res.usage?.total_tokens || 0,
+        };
+        toast(`连通成功：「${res.reply}」`, "ok");
+      } catch (err) {
+        testResult.value = { ok: false, error: err.message };
+        toast(err.message, "err");
+      } finally {
+        testingConn.value = false;
+      }
+    }
+
+    async function stopLlama() {
+      try {
+        await api.stopLlama();
+        toast("已关闭本地 llama-server 并释放显存", "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    async function startTranslate() {
+      if (!tlInputs.value.length) return toast("请至少添加一个字幕文件或分轨文件夹", "err");
+      if (!tlForm.formats.length) return toast("请至少勾选一种输出格式", "err");
+      try {
+        const res = await api.startTranslate({
+          inputs: [...tlInputs.value],
+          engine: tlForm.engine,
+          base_url: tlForm.base_url.trim(),
+          model: tlForm.model.trim(),
+          new_api_key: tlApiKeyInput.value.trim() || null,
+          prompt_mode: tlForm.engine === "sakura_local" ? "sakura_v2" : "general_json",
+          custom_system_prompt: tlForm.custom_prompt.trim(),
+          glossary: tlForm.glossary.trim(),
+          enable_thinking: tlForm.enable_thinking,
+          full_track_context: tlForm.full_track_context,
+          batch_size: Number(tlForm.batch_size || 15),
+          context_size: Number(tlForm.context_size || 6),
+          output_style: tlForm.output_style,
+          suffix: tlForm.suffix.trim(),
+          output_dir: stripQuotes(tlOutDir.value),
+          formats: [...tlForm.formats],
+          cleanup_src_srt: tlForm.cleanup_src_srt,
+          resume: tlForm.resume,
+          gguf_path: tlForm.gguf_path.trim(),
+        });
+        attachTask(res.task_id);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    // =========================================================================
+    // View 4: Subtitle Tools (Merge & Split Subtitle)
+    // =========================================================================
+    const mergeManifestPath = ref("");
+    const mergeSuffix = ref("");
+    const mergeFormats = ref(["vtt"]);
+    const mergeOutputs = ref([]);
+    const merging = ref(false);
+
+    const subSplitSource = ref("");
+    const subSplitOutDir = ref("");
+    const subSplitResetTs = ref(true);
+    const subSplitOutputs = ref([]);
+    const subSplitDir = ref("");
+    const splittingSub = ref(false);
+
+    async function runMergeSubtitles() {
+      const p = stripQuotes(mergeManifestPath.value);
+      if (!p) return toast("请选择含 chapters.json 的分轨文件夹", "err");
+      if (!mergeFormats.value.length) return toast("请至少勾选一种输出格式", "err");
+      merging.value = true;
+      try {
+        const res = await api.mergeSubtitles({
+          chapters_json_path: p,
+          suffix: mergeSuffix.value.trim(),
+          write_vtt: mergeFormats.value.includes("vtt"),
+          write_srt: mergeFormats.value.includes("srt"),
+          write_lrc: mergeFormats.value.includes("lrc"),
+          write_txt: mergeFormats.value.includes("txt"),
+        });
+        mergeOutputs.value = res.outputs || [];
+        toast(`合并完成，共生成 ${mergeOutputs.value.length} 个整轨字幕`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        merging.value = false;
+      }
+    }
+
+    async function runSplitSubtitle() {
+      const src = stripQuotes(subSplitSource.value);
+      if (!src) return toast("请选择待拆分的整轨字幕文件", "err");
+      const chPayload = buildActiveChaptersPayload();
+      if (!chPayload.length) return toast("当前没有章节列表，请先在「一条龙 / 分轨」或下方加载章节", "err");
+      splittingSub.value = true;
+      try {
+        const res = await api.splitSubtitle({
+          source_path: src,
+          output_dir: stripQuotes(subSplitOutDir.value),
+          chapters: chPayload,
+          reset_timestamps: subSplitResetTs.value,
+        });
+        subSplitOutputs.value = res.files || [];
+        subSplitDir.value = res.output_dir || "";
+        toast(`已拆分为 ${subSplitOutputs.value.length} 个分轨字幕`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        splittingSub.value = false;
+      }
+    }
+
+    // =========================================================================
+    // Tasks, Live SSE Stream & Dock
+    // =========================================================================
+    const tasks = ref([]);
+    const activeTaskId = ref(null);
+    const selectedTaskId = ref(null);
+    const logFilter = ref("all"); // all | important | err
+    let activeES = null;
+
+    const activeTask = computed(() =>
+      tasks.value.find((t) => t.task_id === activeTaskId.value) || tasks.value[0] || null
+    );
+
+    const selectedTask = computed(() =>
+      tasks.value.find((t) => t.task_id === selectedTaskId.value) || activeTask.value || null
+    );
+
+    const runningTaskCount = computed(
+      () => tasks.value.filter((t) => t.status === "running").length
+    );
+
+    function upsertTask(snap) {
+      const idx = tasks.value.findIndex((t) => t.task_id === snap.task_id);
+      if (idx >= 0) {
+        tasks.value[idx] = { ...tasks.value[idx], ...snap };
+      } else {
+        tasks.value.unshift({ logs: [], outputs: [], usage_stats: {}, ...snap });
+      }
+    }
+
+    async function loadTaskHistory() {
+      try {
+        const data = await api.listTasks();
+        tasks.value = data.tasks || [];
+        if (tasks.value.length) {
+          if (!selectedTaskId.value) selectedTaskId.value = tasks.value[0].task_id;
+          const running = tasks.value.find((t) => t.status === "running");
+          if (running) {
+            attachTask(running.task_id);
+          } else if (!activeTaskId.value) {
+            activeTaskId.value = tasks.value[0].task_id;
+          }
+        }
+      } catch {
+        // Ignore on initial boot
+      }
+    }
+
+    function scrollDockLogs() {
+      nextTick(() => {
+        const box = dockLogEl.value;
+        if (!box) return;
+        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 64;
+        if (atBottom) box.scrollTop = box.scrollHeight;
+      });
+    }
+
+    function attachTask(taskId) {
+      if (activeES) {
+        activeES.close();
+        activeES = null;
+      }
+      activeTaskId.value = taskId;
+      selectedTaskId.value = taskId;
+      dockExpanded.value = true;
+
+      const es = new EventSource(`/api/tasks/${taskId}/events`);
+      activeES = es;
+
+      es.addEventListener("snapshot", (ev) => {
+        const snap = JSON.parse(ev.data);
+        upsertTask(snap);
+        scrollDockLogs();
+      });
+
+      es.addEventListener("log", (ev) => {
+        const entry = JSON.parse(ev.data);
+        const rec = tasks.value.find((t) => t.task_id === taskId);
+        if (rec) {
+          if (!Array.isArray(rec.logs)) rec.logs = [];
+          rec.logs.push(entry);
+          if (rec.logs.length > 600) rec.logs.splice(0, rec.logs.length - 400);
+        }
+        scrollDockLogs();
+      });
+
+      es.addEventListener("progress", (ev) => {
+        const p = JSON.parse(ev.data);
+        const rec = tasks.value.find((t) => t.task_id === taskId);
+        if (rec) {
+          rec.done = p.done ?? rec.done;
+          rec.total = p.total ?? rec.total;
+          rec.percent = p.percent ?? rec.percent;
+          rec.eta_s = p.eta_s ?? rec.eta_s;
+          if (p.detail !== undefined) rec.detail = p.detail;
+          if (p.stage) rec.stage = p.stage;
+          if (p.stage_index) rec.stage_index = p.stage_index;
+          if (p.stage_total) rec.stage_total = p.stage_total;
+          if (p.usage_stats) rec.usage_stats = p.usage_stats;
         }
       });
-      list.appendChild(row);
-    });
-  } catch (err) {
-    toast(err.message, "err");
-  }
-}
 
-function applyFsSelection(selectedPath) {
-  const target = $(state.fsTargetInput);
-  if (state.fsMode.startsWith("append-")) {
-    const lines = target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (!lines.includes(selectedPath)) lines.push(selectedPath);
-    target.value = lines.join("\n");
-  } else {
-    target.value = selectedPath;
-    if (state.fsTargetInput === "split-source") {
-      probeMedia();
+      es.addEventListener("done", (ev) => {
+        const snap = JSON.parse(ev.data);
+        upsertTask(snap);
+        es.close();
+        activeES = null;
+        if (snap.status === "completed") {
+          toast(`任务完成：${snap.title}`, "ok");
+          if (snap.output_dir && !mergeManifestPath.value) {
+            mergeManifestPath.value = snap.output_dir;
+          }
+        } else if (snap.status === "failed") {
+          toast(`任务失败：${snap.error}`, "err", 5200);
+        } else if (snap.status === "cancelled") {
+          toast("任务已停止", "info");
+        }
+      });
     }
-  }
-  $("fs-modal").classList.add("hidden");
-}
 
-$("fs-up").addEventListener("click", () => loadFsDir(state.fsParent));
-$("fs-home").addEventListener("click", () => loadFsDir(state.fsHome));
-$("fs-close").addEventListener("click", () => $("fs-modal").classList.add("hidden"));
-$("fs-select-current").addEventListener("click", () => {
-  if (state.fsCurrent) applyFsSelection(state.fsCurrent);
+    async function cancelActiveTask(taskId) {
+      const tid = taskId || activeTask.value?.task_id;
+      if (!tid) return;
+      try {
+        await api.cancelTask(tid);
+        toast("已发送停止信号", "info");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    function filteredLogs(task) {
+      const all = task?.logs || [];
+      if (logFilter.value === "important") {
+        return all.filter((l) => l.level !== "log");
+      }
+      if (logFilter.value === "err") {
+        return all.filter((l) => l.level === "warn" || l.level === "err");
+      }
+      return all;
+    }
+
+    function cacheHitPct(stats) {
+      if (!stats || !stats.prompt_tokens) return "0.0";
+      return ((stats.cache_hit_tokens * 100) / stats.prompt_tokens).toFixed(1);
+    }
+
+    function handoffToTranscribe(dirOrOutputs) {
+      const target = typeof dirOrOutputs === "string" ? dirOrOutputs : dirOrOutputs?.output_dir;
+      if (!target) return;
+      if (!trInputs.value.includes(target)) trInputs.value.push(target);
+      switchView("transcribe");
+      toast("已将目录加入转录队列", "ok");
+    }
+
+    function handoffToTranslate(dirOrOutputs) {
+      const list = Array.isArray(dirOrOutputs)
+        ? dirOrOutputs
+        : dirOrOutputs?.output_dir
+        ? [dirOrOutputs.output_dir]
+        : dirOrOutputs?.outputs || [];
+      list.forEach((p) => {
+        if (p && !tlInputs.value.includes(p)) tlInputs.value.push(p);
+      });
+      switchView("translate");
+      toast("已载入翻译队列", "ok");
+    }
+
+    function handoffToMerge(dir) {
+      if (dir) mergeManifestPath.value = dir;
+      switchView("tools");
+    }
+
+    async function openInFs(pathStr) {
+      if (!pathStr) return;
+      try {
+        await api.openInFs(pathStr);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    // =========================================================================
+    // Modals: Filesystem Browser & Subtitle Preview
+    // =========================================================================
+    const fsModal = reactive({
+      open: false,
+      mode: "file",
+      initialPath: "",
+      defaultFilter: "all",
+      onSelect: null,
+    });
+
+    function openFs({ mode = "file", initialPath = "", defaultFilter = "all", onSelect }) {
+      fsModal.mode = mode;
+      fsModal.initialPath = initialPath || settings.value.default_library_dir || "";
+      fsModal.defaultFilter = defaultFilter;
+      fsModal.onSelect = onSelect;
+      fsModal.open = true;
+    }
+
+    function handleFsSelect(paths) {
+      if (typeof fsModal.onSelect === "function") {
+        fsModal.onSelect(paths);
+      }
+    }
+
+    const previewModal = reactive({
+      open: false,
+      filePath: "",
+    });
+
+    function openPreview(filePath) {
+      previewModal.filePath = filePath;
+      previewModal.open = true;
+    }
+
+    function focusSettingField(fieldId) {
+      switchView("settings");
+      nextTick(() => {
+        const el = document.getElementById(fieldId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.focus();
+        }
+      });
+    }
+
+    // =========================================================================
+    // Command Palette Actions & Global Keyboard Shortcuts
+    // =========================================================================
+    const commands = computed(() => [
+      { id: "v-pipeline", label: "前往：一条龙 / 分轨工作台", icon: "Layers", hint: "1", keywords: "split pipeline chapter 分轨 一条龙", action: () => switchView("pipeline") },
+      { id: "v-transcribe", label: "前往：音视频转录", icon: "AudioLines", hint: "2", keywords: "transcribe whisper chickenrice 转录", action: () => switchView("transcribe") },
+      { id: "v-translate", label: "前往：AI 字幕翻译", icon: "Languages", hint: "3", keywords: "translate deepseek sakura 翻译", action: () => switchView("translate") },
+      { id: "v-tools", label: "前往：字幕拆合工具", icon: "Scissors", hint: "4", keywords: "merge split subtitle 合并 拆字幕", action: () => switchView("tools") },
+      { id: "v-tasks", label: "前往：任务历史与产物", icon: "Activity", hint: "5", keywords: "tasks logs outputs 任务 产物", action: () => switchView("tasks") },
+      { id: "v-settings", label: "前往：环境体检与设置", icon: "SlidersHorizontal", hint: "6", keywords: "settings env api key ffmpeg 设置", action: () => switchView("settings") },
+      { id: "a-dock", label: dockExpanded.value ? "收起底部任务控制台" : "展开底部任务控制台", icon: "Terminal", keywords: "console dock log 控制台 日志", action: () => (dockExpanded.value = !dockExpanded.value) },
+      { id: "a-theme", label: theme.value === "dark" ? "切换至浅色模式 (Light)" : "切换至深色模式 (Dark)", icon: theme.value === "dark" ? "Sun" : "Moon", keywords: "theme dark light 主题 深色 浅色", action: toggleTheme },
+      { id: "a-test", label: "测试当前翻译引擎连通性", icon: "PlugZap", keywords: "test api deepseek sakura 测试", action: () => { switchView("translate"); runConnectionTest(); } },
+      { id: "a-llama", label: "停止本地 llama-server 释放显存", icon: "Cpu", keywords: "stop llama vram sakura 显存", action: stopLlama },
+    ]);
+
+    function onGlobalKeydown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        cmdOpen.value = !cmdOpen.value;
+      } else if (e.key === "Escape") {
+        if (cmdOpen.value) cmdOpen.value = false;
+        else if (previewModal.open) previewModal.open = false;
+        else if (fsModal.open) fsModal.open = false;
+        else if (mobileNavOpen.value) mobileNavOpen.value = false;
+      }
+    }
+
+    onMounted(() => {
+      applyTheme(theme.value);
+      loadSettings();
+      loadTaskHistory();
+      window.addEventListener("keydown", onGlobalKeydown);
+    });
+
+    onBeforeUnmount(() => {
+      window.removeEventListener("keydown", onGlobalKeydown);
+      if (activeES) activeES.close();
+    });
+
+    return {
+      // Shell
+      activeView,
+      mobileNavOpen,
+      theme,
+      cmdOpen,
+      dockExpanded,
+      dockLogEl,
+      toasts,
+      saveState,
+      toggleTheme,
+      switchView,
+      toast,
+      commands,
+
+      // Settings & Env
+      settings,
+      env,
+      pathForm,
+      trForm,
+      tlForm,
+      isMac,
+      coreReadiness,
+      persistSettings,
+      clearApiKey,
+      focusSettingField,
+
+      // View 1: Pipeline & Split
+      splitSource,
+      splitOutDir,
+      suggestedOutDir,
+      probing,
+      mediaDurationMs,
+      mediaDurationStr,
+      mediaTags,
+      chapterInputMode,
+      chapterText,
+      chapters,
+      enabledChapters,
+      allChaptersSelected,
+      hoveredChapterIdx,
+      timelineSegments,
+      timelineTotalDur,
+      toggleAllChapters,
+      onChapterStartEdit,
+      addEmptyChapter,
+      removeChapter,
+      probeMedia,
+      parseChaptersTextNow,
+      onChapterTextInput,
+      clearChapters,
+      runSplitMedia,
+      runPipeline,
+      transcribeSummary,
+      translateSummary,
+
+      // View 2: Transcribe
+      trInputs,
+      trOutDir,
+      onModelPresetChange,
+      toggleFormat,
+      startTranscribe,
+
+      // View 3: Translate
+      tlInputs,
+      tlOutDir,
+      tlApiKeyInput,
+      tlAdvancedOpen,
+      testingConn,
+      testResult,
+      tlAdvancedSummary,
+      selectTranslateEngine,
+      onStylePresetChange,
+      saveInlineKey,
+      runConnectionTest,
+      stopLlama,
+      startTranslate,
+
+      // View 4: Subtitle Tools
+      mergeManifestPath,
+      mergeSuffix,
+      mergeFormats,
+      mergeOutputs,
+      merging,
+      subSplitSource,
+      subSplitOutDir,
+      subSplitResetTs,
+      subSplitOutputs,
+      subSplitDir,
+      splittingSub,
+      runMergeSubtitles,
+      runSplitSubtitle,
+
+      // View 5: Tasks & Dock
+      tasks,
+      activeTask,
+      selectedTask,
+      selectedTaskId,
+      runningTaskCount,
+      logFilter,
+      filteredLogs,
+      cacheHitPct,
+      cancelActiveTask,
+      handoffToTranscribe,
+      handoffToTranslate,
+      handoffToMerge,
+      openInFs,
+
+      // Modals
+      fsModal,
+      openFs,
+      handleFsSelect,
+      previewModal,
+      openPreview,
+
+      // Helpers
+      hasIllegalFilenameChars,
+      splitPathParts,
+      isSubFile,
+    };
+  },
 });
-$("fs-current-path").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") loadFsDir($("fs-current-path").value.trim());
-});
 
-function formatBytes(b) {
-  if (!b) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = b;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(i ? 1 : 0)} ${units[i]}`;
-}
-
-function escapeHtml(s) {
-  return String(s ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-loadSettings();
+app.mount("#app");

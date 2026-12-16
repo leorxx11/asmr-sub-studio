@@ -17,6 +17,10 @@ class TaskRecord:
     kind: str
     title: str
     status: str = "running"  # running | completed | failed | cancelled
+    stage: str = ""
+    stage_index: int = 0
+    stage_total: int = 0
+    detail: str = ""
     percent: float = 0.0
     done: int = 0
     total: int = 0
@@ -40,17 +44,44 @@ class TaskRecord:
                 "kind": self.kind,
                 "title": self.title,
                 "status": self.status,
+                "stage": self.stage,
+                "stage_index": self.stage_index,
+                "stage_total": self.stage_total,
+                "detail": self.detail,
                 "percent": round(self.percent, 1),
                 "done": self.done,
                 "total": self.total,
                 "eta_s": round(self.eta_s, 1),
                 "elapsed_s": round(elapsed, 1),
+                "created_at": self.created_at,
                 "error": self.error,
                 "outputs": list(self.outputs),
                 "output_dir": self.output_dir,
                 "usage_stats": dict(self.usage_stats),
                 "logs": list(self.logs[-300:]),
             }
+
+    def set_stage(self, stage: str, stage_index: int = 0, stage_total: int = 0, detail: str = "") -> None:
+        with self._lock:
+            self.stage = stage
+            self.stage_index = stage_index
+            self.stage_total = stage_total
+            if detail:
+                self.detail = detail
+        self.emit(
+            "progress",
+            {
+                "stage": stage,
+                "stage_index": stage_index,
+                "stage_total": stage_total,
+                "detail": self.detail,
+                "done": self.done,
+                "total": self.total,
+                "percent": round(self.percent, 1),
+                "eta_s": round(self.eta_s, 1),
+                "usage_stats": dict(self.usage_stats),
+            },
+        )
 
     def emit(self, event_type: str, data: dict[str, Any]) -> None:
         with self._lock:
@@ -74,18 +105,26 @@ class TaskRecord:
         total: int,
         eta_s: float = 0.0,
         usage_stats: dict[str, int] | None = None,
+        detail: str | None = None,
+        percent: float | None = None,
     ) -> None:
-        pct = (done * 100.0 / total) if total > 0 else 0.0
+        pct = percent if percent is not None else ((done * 100.0 / total) if total > 0 else 0.0)
         with self._lock:
             self.done = done
             self.total = total
             self.percent = min(100.0, max(0.0, pct))
             self.eta_s = max(0.0, eta_s)
+            if detail is not None:
+                self.detail = detail
             if usage_stats:
                 self.usage_stats = dict(usage_stats)
         self.emit(
             "progress",
             {
+                "stage": self.stage,
+                "stage_index": self.stage_index,
+                "stage_total": self.stage_total,
+                "detail": self.detail,
                 "done": done,
                 "total": total,
                 "percent": round(self.percent, 1),

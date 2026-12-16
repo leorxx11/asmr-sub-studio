@@ -60,9 +60,42 @@ def test_parse_chapters_and_fs_list_endpoints(monkeypatch, tmp_path: Path):
     assert r.status_code == 200
     assert len(r.json()["chapters"]) == 2
 
-    # Local filesystem list
+    # Local filesystem list (directory + file parent fallback + shortcuts)
     (tmp_path / "demo.m4a").write_bytes(b"123")
     r_fs = client.get("/api/fs/list", params={"path": str(tmp_path)})
     assert r_fs.status_code == 200
-    names = [e["name"] for e in r_fs.json()["entries"]]
+    body = r_fs.json()
+    names = [e["name"] for e in body["entries"]]
     assert "demo.m4a" in names
+    assert isinstance(body["shortcuts"], list)
+
+    r_fs_file = client.get("/api/fs/list", params={"path": str(tmp_path / "demo.m4a")})
+    assert r_fs_file.status_code == 200
+    assert r_fs_file.json()["current"] == str(tmp_path)
+
+
+def test_subtitle_preview_and_companion_audio(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ASMR_STUDIO_DATA_DIR", str(tmp_path / "data"))
+    client = TestClient(create_app())
+
+    vtt = tmp_path / "01_intro.vtt"
+    vtt.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n你好，欢迎回来。\n", encoding="utf-8")
+    audio = tmp_path / "01_intro.m4a"
+    audio.write_bytes(b"fake-m4a-data")
+
+    r = client.get("/api/preview/subtitle", params={"path": str(vtt)})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["cue_count"] == 1
+    assert data["cues"][0]["text"] == "你好，欢迎回来。"
+    assert data["companion_audio"] == str(audio)
+
+    r_media = client.get("/api/preview/media", params={"path": str(audio)})
+    assert r_media.status_code == 200
+    assert r_media.content == b"fake-m4a-data"
+
+    # Rejects unsupported extensions
+    secret = tmp_path / "notes.env"
+    secret.write_text("SECRET=1", encoding="utf-8")
+    assert client.get("/api/preview/media", params={"path": str(secret)}).status_code == 400
+    assert client.get("/api/preview/subtitle", params={"path": str(secret)}).status_code == 400
