@@ -1,0 +1,61 @@
+# Python / uv / virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local user settings (NEVER commit)
+.env
+.env.*
+!.env.example
+data/
+settings.json
+gui_settings.json
+*.local.json
+
+# Binaries, models & runtime tools
+runtime/
+models/
+llm/
+tools/
+*.bin
+*.gguf
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Media, subtitles & logs (user private data)
+*.m4a
+*.mp3
+*.wav
+*.flac
+*.aac
+*.ogg
+*.opus
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.srt
+*.vtt
+*.lrc
+*.progress.json
+chapters.json
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

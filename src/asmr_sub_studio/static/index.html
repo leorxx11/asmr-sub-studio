@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASMR Sub Studio · 分轨 · 转录 · 字幕翻译</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">🎙️</div>
+        <div>
+          <div class="brand-title">ASMR Sub Studio</div>
+          <div class="brand-sub" id="app-env-badge">Loading...</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="split">
+          <span class="nav-step">01</span>
+          <span>分轨 / 一条龙</span>
+        </button>
+        <button class="nav-item" data-view="transcribe">
+          <span class="nav-step">02</span>
+          <span>音视频转录</span>
+        </button>
+        <button class="nav-item" data-view="translate">
+          <span class="nav-step">03</span>
+          <span>字幕翻译</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-step">04</span>
+          <span>环境与密钥设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="env-mini" id="sidebar-env-dots"></div>
+        <div class="sidebar-hint">仅监听 127.0.0.1 · 密钥仅存本地</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- VIEW 1: SPLIT & ONE-CLICK PIPELINE -->
+      <section class="view active" id="view-split">
+        <header class="view-header">
+          <div>
+            <h1>分轨拆分 &amp; 一条龙流水线</h1>
+            <p class="subtitle">自动读取音频内置章节（或粘贴网页 Markdown / YouTube 时间表），无损分轨或一键跑完「分轨 → 日文转录 → AI 翻译 .vtt」</p>
+          </div>
+          <button class="btn btn-ghost" id="btn-merge-open">🔗 合并分轨字幕回整轨</button>
+        </header>
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field span-2">
+              <label>源音视频文件 / 整轨字幕</label>
+              <div class="input-row">
+                <input type="text" id="split-source" placeholder="输入或选择 .m4a / .mp3 / .mp4 / .srt 路径..." />
+                <button class="btn btn-secondary" data-browse="split-source" data-browse-mode="file">浏览...</button>
+                <button class="btn btn-primary" id="btn-probe-media">读取元数据</button>
+              </div>
+              <div class="hint" id="split-media-info">支持自动探测 .m4a / .mp4 / .mkv 内置章节与媒体标签</div>
+            </div>
+            <div class="field span-2">
+              <label>输出目录（留空则自动归档至作品库下的 RJ 号子文件夹）</label>
+              <div class="input-row">
+                <input type="text" id="split-outdir" placeholder="留空自动生成（例如 library/RJxxxxxx）" />
+                <button class="btn btn-secondary" data-browse="split-outdir" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>章节时间表</h3>
+            <div class="btn-group">
+              <button class="btn btn-secondary btn-sm" id="btn-parse-chapters">解析文本预览</button>
+              <button class="btn btn-ghost btn-sm" id="btn-clear-chapters">清空</button>
+            </div>
+          </div>
+          <textarea id="chapter-text" rows="5" placeholder="有内置章节的文件点上方「读取元数据」会自动填充；无内置章节时直接粘贴网页复制的时间表（兼容 Markdown 链接、换行、00:04:37 标题）..."></textarea>
+
+          <div class="table-wrap" style="margin-top: 12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 48px;">#</th>
+                  <th style="width: 96px;">开始</th>
+                  <th style="width: 96px;">结束</th>
+                  <th style="width: 90px;">时长</th>
+                  <th>章节标题（直接用于单轨命名）</th>
+                </tr>
+              </thead>
+              <tbody id="chapter-tbody">
+                <tr><td colspan="5" class="empty-cell">暂无章节，请选择文件读取或粘贴时间表后解析</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="action-row">
+            <button class="btn btn-primary" id="btn-split-media">✂ 仅无损拆分音视频</button>
+            <button class="btn btn-accent" id="btn-run-pipeline">🚀 一键一条龙（分轨 → 转录 → 翻译 .vtt）</button>
+            <button class="btn btn-secondary" id="btn-split-sub">✂ 按章节拆分现有字幕</button>
+            <label class="check-inline" style="margin-left: auto;">
+              <input type="checkbox" id="split-reset-ts" checked /> 拆字幕时时间轴归零
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: TRANSCRIBE -->
+      <section class="view" id="view-transcribe">
+        <header class="view-header">
+          <div>
+            <h1>音视频转录 / 直译</h1>
+            <p class="subtitle">支持 Windows ChickenRice CLI（CUDA 12.8 + 音声优化 VAD）、跨平台 faster-whisper 及 macOS MLX 预留后端</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>待处理音视频文件 / 文件夹（每行一个路径）</h3>
+            <div class="btn-group">
+              <button class="btn btn-secondary btn-sm" id="btn-add-tr-file">+ 添加文件</button>
+              <button class="btn btn-secondary btn-sm" id="btn-add-tr-dir">+ 添加文件夹</button>
+              <button class="btn btn-ghost btn-sm" id="btn-clear-tr-inputs">清空</button>
+            </div>
+          </div>
+          <textarea id="tr-inputs" rows="4" placeholder="粘贴音视频文件或分轨文件夹路径，每行一条..."></textarea>
+        </div>
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field">
+              <label>转录后端</label>
+              <select id="tr-backend">
+                <option value="chickenrice_cli">ChickenRice CLI (infer.exe · Windows GPU + 音声 VAD)</option>
+                <option value="faster_whisper">faster-whisper (纯 Python · 跨平台 / Mac CPU)</option>
+                <option value="mlx_whisper">mlx-whisper (macOS Apple Silicon 预留接口)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>模型预设</label>
+              <select id="tr-model-preset">
+                <option value="whisper_ja">whisper-ja-1.5B（日文原文转录，推荐再给 LLM 翻）</option>
+                <option value="chickenrice">海南鸡 v2（端到端日文直译中文）</option>
+                <option value="custom">自定义模型路径 / HuggingFace ID</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>运行模式</label>
+              <select id="tr-mode">
+                <option value="gpu_standard">GPU 标准模式（最高精度，推荐）</option>
+                <option value="gpu_batch">GPU 高显存加速模式（批处理更快）</option>
+                <option value="gpu_low_vram">GPU 低显存模式（int8_float16）</option>
+                <option value="cpu">CPU 模式</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>任务类型</label>
+              <select id="tr-task">
+                <option value="transcribe">transcribe（日文原文转写）</option>
+                <option value="translate">translate（直接翻译）</option>
+              </select>
+            </div>
+            <div class="field span-2 hidden" id="tr-custom-model-wrap">
+              <label>自定义模型目录或 HuggingFace 仓库名</label>
+              <div class="input-row">
+                <input type="text" id="tr-custom-model" placeholder="例如 /path/to/ct2-model 或 TransWithAI/whisper-ja-1.5B-ct2" />
+                <button class="btn btn-secondary" data-browse="tr-custom-model" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label>输出目录（留空则生成在源文件同目录）</label>
+              <div class="input-row">
+                <input type="text" id="tr-outdir" placeholder="留空 = 源文件同目录" />
+                <button class="btn btn-secondary" data-browse="tr-outdir" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="options-bar">
+            <span class="label-inline">输出格式：</span>
+            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="srt" checked /> SRT</label>
+            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="vtt" /> VTT</label>
+            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="lrc" /> LRC</label>
+            <label class="check-inline"><input type="checkbox" class="tr-fmt" value="txt" /> TXT</label>
+            <span class="divider"></span>
+            <label class="check-inline"><input type="checkbox" id="tr-overwrite" /> 覆盖已有字幕</label>
+          </div>
+
+          <div class="action-row">
+            <button class="btn btn-primary" id="btn-start-transcribe">▶ 开始转录</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: TRANSLATE -->
+      <section class="view" id="view-translate">
+        <header class="view-header">
+          <div>
+            <h1>AI 字幕翻译（DeepSeek / 本地 Sakura-14B）</h1>
+            <p class="subtitle">自动提取同目录章节元数据注入上下文，默认关闭思考 + 全轨前缀缓存，直出与音频同名的 .vtt</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>待翻译字幕文件 / 分轨文件夹（每行一个路径）</h3>
+            <div class="btn-group">
+              <button class="btn btn-secondary btn-sm" id="btn-add-tl-file">+ 添加字幕</button>
+              <button class="btn btn-secondary btn-sm" id="btn-add-tl-dir">+ 添加文件夹</button>
+              <button class="btn btn-ghost btn-sm" id="btn-clear-tl-inputs">清空</button>
+            </div>
+          </div>
+          <textarea id="tl-inputs" rows="3" placeholder="粘贴 .srt / .vtt / .lrc 或整个 RJ 分轨目录路径..."></textarea>
+        </div>
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field span-2">
+              <label>翻译引擎</label>
+              <select id="tl-engine">
+                <option value="deepseek">DeepSeek API（deepseek-flash · 全轨缓存 · 综合质量最强）</option>
+                <option value="sakura_local">本地 Sakura-14B-Qwen3（离线免费 · 免审查 · 自动启停 llama-server）</option>
+                <option value="custom_api">自定义 OpenAI 兼容接口（Ollama / OpenRouter / 其他）</option>
+              </select>
+            </div>
+
+            <!-- API fields -->
+            <div class="field tl-api-only">
+              <label>API Base URL</label>
+              <input type="text" id="tl-base-url" value="https://api.deepseek.com/v1" />
+            </div>
+            <div class="field tl-api-only">
+              <label>模型名</label>
+              <input type="text" id="tl-model" list="deepseek-models" value="deepseek-flash" />
+              <datalist id="deepseek-models">
+                <option value="deepseek-flash"></option>
+                <option value="deepseek-chat"></option>
+                <option value="deepseek-reasoner"></option>
+              </datalist>
+            </div>
+            <div class="field span-2 tl-api-only">
+              <label>API Key <span class="badge" id="tl-key-status">未配置</span></label>
+              <div class="input-row">
+                <input type="password" id="tl-api-key" placeholder="已配置时留空即可；输入新 Key 点保存或直接测试" autocomplete="off" />
+                <button class="btn btn-secondary" id="btn-save-key-inline">保存 Key</button>
+                <button class="btn btn-ghost" id="btn-test-translate">测试接口</button>
+              </div>
+            </div>
+
+            <!-- Local Sakura fields -->
+            <div class="field span-2 tl-sakura-only hidden">
+              <label>本地 Sakura GGUF 模型路径</label>
+              <div class="input-row">
+                <input type="text" id="tl-gguf" placeholder="留空则使用「环境设置」里的默认 GGUF 路径" />
+                <button class="btn btn-secondary" data-browse="tl-gguf" data-browse-mode="file">浏览...</button>
+                <button class="btn btn-ghost" id="btn-test-sakura">测试本地模型</button>
+                <button class="btn btn-danger-ghost" id="btn-stop-llama">释放显存</button>
+              </div>
+            </div>
+
+            <!-- Output controls -->
+            <div class="field">
+              <label>输出样式</label>
+              <select id="tl-output-style">
+                <option value="zh_only">仅中文（推荐）</option>
+                <option value="bilingual_zh_top">中日双语（中上日下）</option>
+                <option value="bilingual_ja_top">中日双语（日上中下）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>文件名后缀（留空 = 同名 .vtt 自动关联音频）</label>
+              <input type="text" id="tl-suffix" placeholder="留空自动同名，或填 _deepseek / _sakura" />
+            </div>
+            <div class="field">
+              <label>每批句数 / 上文参考句数</label>
+              <div class="input-row">
+                <input type="number" id="tl-batch" min="1" max="40" value="15" />
+                <input type="number" id="tl-ctx" min="0" max="20" value="6" />
+              </div>
+            </div>
+            <div class="field">
+              <label>输出目录（留空 = 原字幕同目录）</label>
+              <div class="input-row">
+                <input type="text" id="tl-outdir" placeholder="留空 = 原字幕同目录" />
+                <button class="btn btn-secondary" data-browse="tl-outdir" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="options-bar">
+            <span class="label-inline">输出格式：</span>
+            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="vtt" checked /> VTT（推荐）</label>
+            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="srt" /> SRT</label>
+            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="lrc" /> LRC</label>
+            <label class="check-inline"><input type="checkbox" class="tl-fmt" value="txt" /> TXT</label>
+            <span class="divider"></span>
+            <label class="check-inline tl-api-only"><input type="checkbox" id="tl-full-ctx" checked /> 全轨全文上下文（自动缓存）</label>
+            <label class="check-inline tl-api-only"><input type="checkbox" id="tl-thinking" /> 开启思考模式</label>
+            <label class="check-inline"><input type="checkbox" id="tl-cleanup-srt" checked /> 译完删中间 .srt</label>
+            <label class="check-inline"><input type="checkbox" id="tl-resume" checked /> 断点续翻</label>
+          </div>
+
+          <details class="collapsible">
+            <summary>译文风格提示词 &amp; 术语表（可选）</summary>
+            <div class="collapsible-body">
+              <div class="field">
+                <label>风格预设（DeepSeek / 通用 API）</label>
+                <select id="tl-style-preset">
+                  <option value="asmr_acg">日系音声 / ASMR 汉化风（细腻亲密、保留呼吸感，推荐）</option>
+                  <option value="standard">动画 / 影视标准口语风</option>
+                  <option value="custom">自定义系统提示词</option>
+                </select>
+              </div>
+              <div class="field" style="margin-top: 8px;">
+                <label>系统提示词（自动附加 JSON 编号对齐保护，不会破坏时间轴）</label>
+                <textarea id="tl-custom-prompt" rows="4"></textarea>
+              </div>
+              <div class="field" style="margin-top: 8px;">
+                <label>术语表 / 偏好译词（Sakura &amp; DeepSeek 通用；每行如「先輩=学长」）</label>
+                <textarea id="tl-glossary" rows="3" placeholder="一般留空即可，系统会自动从音频/章节元数据推断角色名..."></textarea>
+              </div>
+            </div>
+          </details>
+
+          <div class="action-row">
+            <button class="btn btn-primary" id="btn-start-translate">▶ 开始翻译字幕</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: SETTINGS & ENVIRONMENT -->
+      <section class="view" id="view-settings">
+        <header class="view-header">
+          <div>
+            <h1>环境体检与路径设置</h1>
+            <p class="subtitle">所有本机路径与 API 密钥均保存在本地 <code>data/settings.json</code>（已被 .gitignore 严格忽略，绝不上传 GitHub）</p>
+          </div>
+          <button class="btn btn-primary" id="btn-save-settings">💾 保存全部设置</button>
+        </header>
+
+        <div class="card">
+          <h3>本机组件检测状态</h3>
+          <div class="status-grid" id="env-status-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field span-2">
+              <label>ChickenRice infer.exe 路径（Windows 推荐）</label>
+              <div class="input-row">
+                <input type="text" id="set-infer-exe" placeholder="例如 /path/to/chickenrice/infer.exe" />
+                <button class="btn btn-secondary" data-browse="set-infer-exe" data-browse-mode="file">浏览...</button>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label>日文转录模型目录（whisper-ja-1.5B-ct2）</label>
+              <div class="input-row">
+                <input type="text" id="set-whisper-ja" placeholder="包含 model.bin 的目录路径" />
+                <button class="btn btn-secondary" data-browse="set-whisper-ja" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>FFmpeg 路径（留空自动查找 PATH）</label>
+              <div class="input-row">
+                <input type="text" id="set-ffmpeg" placeholder="ffmpeg / ffmpeg.exe" />
+                <button class="btn btn-secondary" data-browse="set-ffmpeg" data-browse-mode="file">浏览...</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>FFprobe 路径（留空自动查找）</label>
+              <div class="input-row">
+                <input type="text" id="set-ffprobe" placeholder="ffprobe / ffprobe.exe" />
+                <button class="btn btn-secondary" data-browse="set-ffprobe" data-browse-mode="file">浏览...</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>llama-server 路径（本地 Sakura 推理）</label>
+              <div class="input-row">
+                <input type="text" id="set-llama-server" placeholder="llama-server / llama-server.exe" />
+                <button class="btn btn-secondary" data-browse="set-llama-server" data-browse-mode="file">浏览...</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>本地 Sakura GGUF 模型路径</label>
+              <div class="input-row">
+                <input type="text" id="set-sakura-gguf" placeholder="sakura-14b-qwen3-*.gguf" />
+                <button class="btn btn-secondary" data-browse="set-sakura-gguf" data-browse-mode="file">浏览...</button>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label>默认作品库根目录（拆分带 RJ 号作品时自动建子文件夹）</label>
+              <div class="input-row">
+                <input type="text" id="set-library-dir" placeholder="例如 /path/to/Music/download" />
+                <button class="btn btn-secondary" data-browse="set-library-dir" data-browse-mode="dir">浏览...</button>
+              </div>
+            </div>
+            <div class="field span-2">
+              <label>DeepSeek / OpenAI API Key <span class="badge" id="set-key-badge">未配置</span></label>
+              <div class="input-row">
+                <input type="password" id="set-api-key" placeholder="输入新的 API Key（后端脱敏保存，不会明文回传前端）" autocomplete="off" />
+                <button class="btn btn-danger-ghost" id="btn-clear-api-key">清除本地密钥</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- LIVE TASK CONSOLE (PERSISTENT BOTTOM PANEL) -->
+      <section class="task-console" id="task-console">
+        <div class="console-header">
+          <div class="console-title-row">
+            <span class="pulse-dot" id="task-dot"></span>
+            <strong id="task-title">空闲 · 等待任务</strong>
+            <span class="console-meta" id="task-meta"></span>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm hidden" id="btn-handoff-transcribe">→ 送分轨去转录</button>
+            <button class="btn btn-secondary btn-sm hidden" id="btn-handoff-translate">→ 送去字幕翻译</button>
+            <button class="btn btn-danger-ghost btn-sm hidden" id="btn-cancel-task">■ 停止任务</button>
+            <button class="btn btn-ghost btn-sm" id="btn-clear-console">清空</button>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="task-progress-fill" style="width: 0%;"></div>
+        </div>
+        <div class="token-strip hidden" id="token-strip"></div>
+        <div class="log-box" id="task-log-box"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Local Filesystem Browser Modal -->
+  <div class="modal-backdrop hidden" id="fs-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="fs-modal-title">选择本地路径</h3>
+        <button class="btn btn-ghost btn-sm" id="fs-close">✕</button>
+      </div>
+      <div class="fs-nav">
+        <button class="btn btn-secondary btn-sm" id="fs-up">↑ 上级</button>
+        <button class="btn btn-secondary btn-sm" id="fs-home">🏠 主目录</button>
+        <input type="text" id="fs-current-path" placeholder="输入目录路径按回车跳转..." />
+        <button class="btn btn-primary btn-sm" id="fs-select-current">选中当前目录</button>
+      </div>
+      <div class="fs-list" id="fs-list"></div>
+    </div>
+  </div>
+
+  <!-- Merge Subtitles Modal -->
+  <div class="modal-backdrop hidden" id="merge-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>合并分轨字幕回完整整轨</h3>
+        <button class="btn btn-ghost btn-sm" id="merge-close">✕</button>
+      </div>
+      <div class="form-grid" style="margin-top: 10px;">
+        <div class="field span-2">
+          <label>分轨文件夹或 chapters.json 路径</label>
+          <div class="input-row">
+            <input type="text" id="merge-manifest-path" placeholder="选择含 chapters.json 的分轨文件夹" />
+            <button class="btn btn-secondary" data-browse="merge-manifest-path" data-browse-mode="dir">浏览...</button>
+          </div>
+        </div>
+        <div class="field span-2">
+          <label>分轨字幕后缀（留空 = 匹配同名 .vtt / .srt）</label>
+          <input type="text" id="merge-suffix" placeholder="留空或填 _deepseek / _sakura" />
+        </div>
+      </div>
+      <div class="action-row" style="margin-top: 14px; justify-content: flex-end;">
+        <button class="btn btn-primary" id="btn-merge-submit">开始合并 (.vtt)</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toasts"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
