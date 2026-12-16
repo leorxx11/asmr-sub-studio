@@ -47,9 +47,9 @@ const app = createApp({
     const theme = ref(localStorage.getItem("asmr-studio-theme") || "dark");
     const cmdOpen = ref(false);
     const dockExpanded = ref(false);
-    const MIN_DOCK_HEIGHT = 180;
-    const DEFAULT_DOCK_HEIGHT = 274;
-    const DOCK_HEIGHT_KEY = "asmr-studio-dock-height";
+    const MIN_DOCK_HEIGHT = 220;
+    const DEFAULT_DOCK_HEIGHT = 340;
+    const DOCK_HEIGHT_KEY = "asmr-studio-dock-height-v2";
 
     function clampDockHeight(h) {
       const maxH = Math.max(MIN_DOCK_HEIGHT + 40, window.innerHeight - 56);
@@ -66,6 +66,21 @@ const app = createApp({
     const dockHeight = ref(loadSavedDockHeight());
     const dockResizing = ref(false);
     const dockLogEl = ref(null);
+    const dockLeftLogEl = ref(null);
+    const dockRightLogEl = ref(null);
+
+    // Stage-selectable & Split-Pane Log Controls (shared cleanly between Dock and Tasks View)
+    const dockLogChannel = ref("all"); // all | split | transcribe | translate
+    const dockSplitMode = ref(false);
+    const dockSplitUserToggled = ref(false);
+    const dockLeftChannel = ref("transcribe");
+    const dockRightChannel = ref("translate");
+
+    const taskLogChannel = ref("all");
+    const taskSplitMode = ref(false);
+    const taskLeftChannel = ref("transcribe");
+    const taskRightChannel = ref("translate");
+
     const toasts = ref([]);
     const saveState = ref("idle"); // idle | saving | saved
     let hydrated = false;
@@ -1191,13 +1206,132 @@ const app = createApp({
       }
     }
 
+    function scrollElIfAtBottom(el) {
+      if (!el) return;
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+
     function scrollDockLogs() {
       nextTick(() => {
-        const box = dockLogEl.value;
-        if (!box) return;
-        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 64;
-        if (atBottom) box.scrollTop = box.scrollHeight;
+        scrollElIfAtBottom(dockLogEl.value);
+        scrollElIfAtBottom(dockLeftLogEl.value);
+        scrollElIfAtBottom(dockRightLogEl.value);
       });
+    }
+
+    function classifyLogChannel(entry) {
+      if (entry?.channel) return entry.channel;
+      const m = String(entry?.message || "");
+      if (
+        m.startsWith("[译]") ||
+        m.includes("步骤 3/3") ||
+        m.includes("AI 翻译") ||
+        m.includes("Sakura") ||
+        m.includes("开始翻译") ||
+        m.includes("开始异步翻译") ||
+        m.includes("译文写出") ||
+        m.includes("llama-server") ||
+        m.includes("全轨缓存") ||
+        m.includes("单批直译") ||
+        m.includes("滑动窗口上下文") ||
+        m.includes("翻译失败")
+      ) {
+        return "translate";
+      }
+      if (
+        m.includes("步骤 1/3") ||
+        m.includes("无损分轨") ||
+        m.includes("无损拆分") ||
+        m.includes("分轨：") ||
+        (/\d{2}:\d{2}:\d{2}\s*→\s*\d{2}:\d{2}:\d{2}/.test(m) && m.includes("MB)"))
+      ) {
+        return "split";
+      }
+      if (
+        m.includes("步骤 2/3") ||
+        m.includes("步骤 2 & 3") ||
+        m.includes("ChickenRice") ||
+        m.includes("Whisper") ||
+        m.includes("MLX") ||
+        m.includes("faster-whisper") ||
+        m.includes("VAD") ||
+        m.includes("开始转录") ||
+        m.includes("转录完成") ||
+        m.includes("语音块") ||
+        m.includes("识别进度") ||
+        m.includes("分块")
+      ) {
+        return "transcribe";
+      }
+      return "system";
+    }
+
+    function formatLogMessage(entry, channel = "all") {
+      const m = String(entry?.message || "");
+      if (channel === "translate" && m.startsWith("[译] ")) {
+        return m.slice(4);
+      }
+      return m;
+    }
+
+    function channelLogs(task, channel = "all", levelMode = "all") {
+      const all = task?.logs || [];
+      return all.filter((entry) => {
+        if (levelMode === "important" && entry.level === "log") return false;
+        if (levelMode === "err" && entry.level !== "warn" && entry.level !== "err") return false;
+        if (channel === "all") return true;
+        const ch = classifyLogChannel(entry);
+        if (ch === channel) return true;
+        // Surface fatal errors in any active stage pane so errors are never hidden
+        if (ch === "system" && entry.level === "err") return true;
+        return false;
+      });
+    }
+
+    function stageLogCount(task, channel) {
+      if (!task?.logs?.length) return 0;
+      return task.logs.reduce((acc, e) => acc + (classifyLogChannel(e) === channel ? 1 : 0), 0);
+    }
+
+    function selectDockStage(stage) {
+      dockSplitMode.value = false;
+      dockSplitUserToggled.value = true;
+      dockLogChannel.value = dockLogChannel.value === stage ? "all" : stage;
+      scrollDockLogs();
+    }
+
+    function toggleDockSplit() {
+      dockSplitMode.value = !dockSplitMode.value;
+      dockSplitUserToggled.value = true;
+      if (dockSplitMode.value) {
+        dockExpanded.value = true;
+      }
+      scrollDockLogs();
+    }
+
+    function selectTaskStage(stage) {
+      taskSplitMode.value = false;
+      taskLogChannel.value = taskLogChannel.value === stage ? "all" : stage;
+    }
+
+    function toggleTaskSplit() {
+      taskSplitMode.value = !taskSplitMode.value;
+    }
+
+    function maybeAutoEnableSplit(snap) {
+      if (!snap || snap.kind !== "pipeline") return;
+      const isParallel =
+        snap.stage === "transcribe_and_translate" ||
+        (stageLogCount(snap, "transcribe") > 0 && stageLogCount(snap, "translate") > 0);
+      if (isParallel && !dockSplitUserToggled.value && !dockSplitMode.value) {
+        dockSplitMode.value = true;
+        dockLeftChannel.value = "transcribe";
+        dockRightChannel.value = "translate";
+      }
+      if (isParallel && !taskSplitMode.value && taskLogChannel.value === "all") {
+        taskSplitMode.value = true;
+      }
     }
 
     function attachTask(taskId) {
@@ -1215,6 +1349,7 @@ const app = createApp({
       es.addEventListener("snapshot", (ev) => {
         const snap = JSON.parse(ev.data);
         upsertTask(snap);
+        maybeAutoEnableSplit(snap);
         scrollDockLogs();
       });
 
@@ -1225,6 +1360,11 @@ const app = createApp({
           if (!Array.isArray(rec.logs)) rec.logs = [];
           rec.logs.push(entry);
           if (rec.logs.length > 600) rec.logs.splice(0, rec.logs.length - 400);
+          if (!dockSplitUserToggled.value && !dockSplitMode.value && rec.kind === "pipeline") {
+            if (classifyLogChannel(entry) === "translate" && rec.status === "running") {
+              maybeAutoEnableSplit(rec);
+            }
+          }
         }
         scrollDockLogs();
       });
@@ -1243,6 +1383,9 @@ const app = createApp({
           if (p.stage_index) rec.stage_index = p.stage_index;
           if (p.stage_total) rec.stage_total = p.stage_total;
           if (p.usage_stats) rec.usage_stats = p.usage_stats;
+          if (p.stage === "transcribe_and_translate") {
+            maybeAutoEnableSplit(rec);
+          }
         }
       });
 
@@ -1431,6 +1574,23 @@ const app = createApp({
       resetDockHeight,
       toggleDockMaximize,
       dockLogEl,
+      dockLeftLogEl,
+      dockRightLogEl,
+      dockLogChannel,
+      dockSplitMode,
+      dockLeftChannel,
+      dockRightChannel,
+      taskLogChannel,
+      taskSplitMode,
+      taskLeftChannel,
+      taskRightChannel,
+      channelLogs,
+      stageLogCount,
+      formatLogMessage,
+      selectDockStage,
+      toggleDockSplit,
+      selectTaskStage,
+      toggleTaskSplit,
       toasts,
       saveState,
       toggleTheme,

@@ -103,8 +103,10 @@ class TaskRecord:
                 except queue.Full:
                     pass
 
-    def add_log(self, message: str, level: str = "info") -> None:
-        entry = {"ts": time.strftime("%H:%M:%S"), "level": level, "message": message}
+    def add_log(self, message: str, level: str = "info", channel: str = "") -> None:
+        entry: dict[str, Any] = {"ts": time.strftime("%H:%M:%S"), "level": level, "message": message}
+        if channel:
+            entry["channel"] = channel
         with self._lock:
             self.logs.append(entry)
             if len(self.logs) > 1000:

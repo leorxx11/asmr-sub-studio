@@ -877,21 +877,30 @@ def create_app() -> FastAPI:
             write_lrc = "lrc" in cfg.formats
             write_txt = "txt" in cfg.formats
 
+            def _log_split(msg: str, lvl: str = "info") -> None:
+                rec.add_log(msg, lvl, channel="split")
+
+            def _log_transcribe(msg: str, lvl: str = "log") -> None:
+                rec.add_log(msg, lvl, channel="transcribe")
+
+            def _log_translate(msg: str, lvl: str = "log") -> None:
+                rec.add_log(msg, lvl, channel="translate")
+
             # --------------------------------------------------------------
             # Stage 1: Lossless Split ALL works (0% -> 10%)
             # --------------------------------------------------------------
             rec.set_stage("split", 1, 3, detail=f"步骤 1/3 无损分轨（0/{total_chapters} 轨）")
             if n_works == 1:
-                rec.add_log(f"━━ 步骤 1/3 · 无损分轨：{works[0][0].name}（{total_chapters} 轨）━━", "info")
+                _log_split(f"━━ 步骤 1/3 · 无损分轨：{works[0][0].name}（{total_chapters} 轨）━━", "info")
             else:
-                rec.add_log(f"━━ 步骤 1/3 · 批量无损分轨（共 {n_works} 部 / {total_chapters} 轨）━━", "info")
+                _log_split(f"━━ 步骤 1/3 · 批量无损分轨（共 {n_works} 部 / {total_chapters} 轨）━━", "info")
 
             split_done_so_far = 0
             for w_idx, (src, out_dir, chs, m_tags) in enumerate(works, start=1):
                 if rec.stop_event.is_set():
                     raise InterruptedError("已手动停止任务")
                 if n_works > 1:
-                    rec.add_log(f"▶ [{w_idx}/{n_works}] 分轨：{src.name}（{len(chs)} 轨）", "info")
+                    _log_split(f"▶ [{w_idx}/{n_works}] 分轨：{src.name}（{len(chs)} 轨）", "info")
 
                 base_done = split_done_so_far
 
@@ -911,7 +920,7 @@ def create_app() -> FastAPI:
                     out_dir=out_dir,
                     ffmpeg_exe=ffmpeg,
                     media_tags=m_tags,
-                    log_cb=rec.add_log,
+                    log_cb=_log_split,
                     progress_cb=_split_prog,
                     stop_event=rec.stop_event,
                 )
@@ -957,8 +966,12 @@ def create_app() -> FastAPI:
 
                 rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 日文转录（共 {total_tracks} 轨 · 转完即异步翻译）")
                 rec.set_progress(0, total_tracks, detail=f"准备转录（共 {total_tracks} 轨）", percent=10.0)
-                rec.add_log(
-                    f"━━ 步骤 2 & 3 · 单次加载转录 + 云端 API 异步并发翻译（共 {total_tracks} 轨）━━",
+                _log_transcribe(
+                    f"━━ 日文转录（单次加载模型，共 {total_tracks} 轨）━━",
+                    "info",
+                )
+                _log_translate(
+                    f"━━ 云端 AI 翻译待命（每转完 1 轨自动异步跟进，共 {total_tracks} 轨）━━",
                     "info",
                 )
 
@@ -1024,7 +1037,7 @@ def create_app() -> FastAPI:
                     enable_thinking=cfg.enable_thinking,
                     full_track_context=cfg.full_track_context,
                     ffprobe_exe=ffprobe,
-                    log_cb=lambda msg, lvl="log": rec.add_log(f"[译] {msg}", lvl),
+                    log_cb=_log_translate,
                     progress_cb=_tl_progress,
                     stop_event=rec.stop_event,
                 )
@@ -1071,8 +1084,8 @@ def create_app() -> FastAPI:
                                 rec.set_stage("transcribe_and_translate", 2, 3)
                             _emit_combined()
                             work_tag = f"{fp.parent.name}/" if n_works > 1 else ""
-                            rec.add_log(
-                                f"[译] ▶ [{idx_counter}/{total_tracks}] 开始异步翻译：{work_tag}{fp.stem}",
+                            _log_translate(
+                                f"▶ [{idx_counter}/{total_tracks}] 开始异步翻译：{work_tag}{fp.stem}",
                                 "info",
                             )
                             written = tr.translate_file(
@@ -1101,7 +1114,7 @@ def create_app() -> FastAPI:
                             return
                         except Exception as exc:
                             tl_errors.append(f"{fp.name if fp else ''}: {exc}")
-                            rec.add_log(f"[译] ✗ 翻译失败（{fp.name if fp else ''}）：{exc}", "err")
+                            _log_translate(f"✗ 翻译失败（{fp.name if fp else ''}）：{exc}", "err")
                             with prog_lock:
                                 st["tl_done"] += 1
                                 st["tl_cur_frac"] = 0.0
@@ -1121,7 +1134,7 @@ def create_app() -> FastAPI:
                 try:
                     get_transcriber_backend(t_req.backend).run(
                         t_req,
-                        log_cb=rec.add_log,
+                        log_cb=_log_transcribe,
                         stop_event=rec.stop_event,
                         progress_cb=_tr_prog,
                         file_done_cb=_enqueue_srt,
@@ -1158,14 +1171,14 @@ def create_app() -> FastAPI:
             try:
                 rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 集中日文转录（共 {total_tracks} 轨）")
                 rec.set_progress(0, total_tracks, detail=f"步骤 2/3 准备转录（共 {total_tracks} 轨）", percent=10.0)
-                rec.add_log(
+                _log_transcribe(
                     f"━━ 步骤 2/3 · 集中日文转录（共 {total_tracks} 轨，完成后释放显存再启动本地 Sakura）━━",
                     "info",
                 )
 
                 get_transcriber_backend(t_req.backend).run(
                     t_req,
-                    log_cb=rec.add_log,
+                    log_cb=_log_transcribe,
                     stop_event=rec.stop_event,
                     progress_cb=lambda pct, detail: rec.set_progress(
                         int(round(pct)),
@@ -1181,13 +1194,13 @@ def create_app() -> FastAPI:
 
                 rec.set_stage("translate", 3, 3, detail=f"步骤 3/3 本地 Sakura 集中翻译（共 {len(ja_srts)} 轨）")
                 rec.set_progress(0, len(ja_srts), detail="步骤 3/3 正在启动本地 Sakura-14B...", percent=50.0)
-                rec.add_log(f"━━ 步骤 3/3 · 本地 Sakura 集中翻译（共 {len(ja_srts)} 轨）━━", "info")
+                _log_translate(f"━━ 步骤 3/3 · 本地 Sakura 集中翻译（共 {len(ja_srts)} 轨）━━", "info")
 
                 llama_manager.port = s.llama_port
                 ok = llama_manager.ensure_started(
                     model_path=gguf,
                     server_exe=llama_exe,
-                    log_cb=rec.add_log,
+                    log_cb=_log_translate,
                     stop_event=rec.stop_event,
                 )
                 if not ok:
@@ -1221,7 +1234,7 @@ def create_app() -> FastAPI:
                     enable_thinking=False,
                     full_track_context=False,
                     ffprobe_exe=ffprobe,
-                    log_cb=rec.add_log,
+                    log_cb=_log_translate,
                     progress_cb=_sakura_progress,
                     stop_event=rec.stop_event,
                 )
@@ -1229,7 +1242,7 @@ def create_app() -> FastAPI:
                 for idx, fp in enumerate(ja_srts, start=1):
                     track_idx_holder[0] = idx - 1
                     work_tag = f"{fp.parent.name}/" if n_works > 1 else ""
-                    rec.add_log(f"▶ [{idx}/{len(ja_srts)}] 开始翻译：{work_tag}{fp.stem}", "info")
+                    _log_translate(f"▶ [{idx}/{len(ja_srts)}] 开始翻译：{work_tag}{fp.stem}", "info")
                     written = tr.translate_file(
                         input_path=fp,
                         output_base=fp.parent / fp.stem,

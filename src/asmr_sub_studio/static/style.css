@@ -470,7 +470,7 @@ html, body {
 }
 
 .workspace-scroll.dock-open {
-  padding-bottom: 300px;
+  padding-bottom: 360px;
 }
 
 .workspace-inner {
@@ -1527,13 +1527,29 @@ html, body {
 .step-pill {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   padding: 8px 11px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
+  font-family: inherit;
   font-size: 12px;
   color: var(--text-tertiary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s var(--ease), background 0.14s var(--ease), box-shadow 0.14s var(--ease);
+}
+
+.step-pill:hover {
+  border-color: var(--border-strong);
+}
+
+.step-pill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
 .step-pill.active {
@@ -1547,6 +1563,10 @@ html, body {
   border-color: var(--ok-border);
   background: var(--ok-soft);
   color: var(--ok);
+}
+
+.step-pill.viewing {
+  box-shadow: 0 0 0 1.5px var(--accent);
 }
 
 .metrics-grid {
@@ -1723,8 +1743,24 @@ html, body {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.dock-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 0 18px 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.dock-subbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .dock-progress-row {
@@ -1750,7 +1786,7 @@ html, body {
 .dock-stages {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11.5px;
   color: var(--text-tertiary);
   flex-shrink: 0;
@@ -1759,11 +1795,21 @@ html, body {
 .dock-stage-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.12s var(--ease);
+}
+
+.dock-stage-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .dock-stage-chip.active {
@@ -1776,6 +1822,98 @@ html, body {
   color: var(--ok);
   border-color: var(--ok-border);
   background: var(--ok-soft);
+}
+
+.dock-stage-chip.viewing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.dock-token-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.dock-token-compact b {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+/* Split Dual-Pane Log Grid */
+.log-split-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.log-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.log-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 9px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.log-pane-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.log-pane-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.1s, color 0.1s;
+}
+
+.log-pane-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+}
+
+.log-pane-tab.active {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  font-weight: 600;
+}
+
+.log-pane .log-terminal {
+  border: none;
+  border-radius: 0;
 }
 
 .progress-track {
@@ -2247,7 +2385,10 @@ html, body {
     padding: 18px 16px 68px;
   }
   .workspace-scroll.dock-open {
-    padding-bottom: 300px;
+    padding-bottom: 360px;
+  }
+  .log-split-grid {
+    grid-template-columns: 1fr;
   }
   .pipeline-strip,
   .choice-grid,

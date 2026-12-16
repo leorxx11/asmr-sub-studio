@@ -1381,38 +1381,62 @@
                   </div>
                 </div>
 
-                <!-- 3-Stage Stepper for Pipeline -->
+                <!-- Clickable 3-Stage Stepper (Click any stage to filter its logs) -->
                 <div v-if="selectedTask.kind === 'pipeline'" class="stepper">
-                  <div
+                  <button
                     class="step-pill"
                     :class="{
                       done: selectedTask.status === 'completed' || selectedTask.stage_index > 1,
-                      active: selectedTask.status === 'running' && selectedTask.stage_index === 1
+                      active: selectedTask.status === 'running' && selectedTask.stage_index === 1,
+                      viewing: !taskSplitMode && taskLogChannel === 'split'
                     }"
+                    title="点击查看无损分轨阶段日志"
+                    @click="selectTaskStage('split')"
                   >
-                    <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 1) ? 'CheckCircle2' : 'Scissors'" :size="14"></l-icon>
-                    <span>1. 无损分轨</span>
-                  </div>
-                  <div
+                    <span class="step-pill-left">
+                      <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 1) ? 'CheckCircle2' : 'Scissors'" :size="14"></l-icon>
+                      <span>1. 无损分轨</span>
+                    </span>
+                    <span v-if="stageLogCount(selectedTask, 'split')" class="mono" style="font-size: 10.5px; opacity: 0.75;">
+                      {{ stageLogCount(selectedTask, 'split') }}
+                    </span>
+                  </button>
+                  <button
                     class="step-pill"
                     :class="{
                       done: selectedTask.status === 'completed' || selectedTask.stage_index > 2,
-                      active: selectedTask.status === 'running' && selectedTask.stage_index === 2
+                      active: selectedTask.status === 'running' && selectedTask.stage_index === 2,
+                      viewing: !taskSplitMode && taskLogChannel === 'transcribe'
                     }"
+                    title="点击查看日文转录阶段日志"
+                    @click="selectTaskStage('transcribe')"
                   >
-                    <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 2) ? 'CheckCircle2' : 'AudioLines'" :size="14"></l-icon>
-                    <span>2. 日文转录</span>
-                  </div>
-                  <div
+                    <span class="step-pill-left">
+                      <l-icon :name="(selectedTask.status === 'completed' || selectedTask.stage_index > 2) ? 'CheckCircle2' : 'AudioLines'" :size="14"></l-icon>
+                      <span>2. 日文转录</span>
+                    </span>
+                    <span v-if="stageLogCount(selectedTask, 'transcribe')" class="mono" style="font-size: 10.5px; opacity: 0.75;">
+                      {{ stageLogCount(selectedTask, 'transcribe') }}
+                    </span>
+                  </button>
+                  <button
                     class="step-pill"
                     :class="{
                       done: selectedTask.status === 'completed',
-                      active: selectedTask.status === 'running' && (selectedTask.stage_index === 3 || selectedTask.stage === 'transcribe_and_translate')
+                      active: selectedTask.status === 'running' && (selectedTask.stage_index === 3 || selectedTask.stage === 'transcribe_and_translate'),
+                      viewing: !taskSplitMode && taskLogChannel === 'translate'
                     }"
+                    title="点击查看 AI 翻译阶段日志"
+                    @click="selectTaskStage('translate')"
                   >
-                    <l-icon :name="selectedTask.status === 'completed' ? 'CheckCircle2' : 'Languages'" :size="14"></l-icon>
-                    <span>3. AI 翻译{{ selectedTask.status === 'running' && selectedTask.stage === 'transcribe_and_translate' ? '（并行中）' : '' }}</span>
-                  </div>
+                    <span class="step-pill-left">
+                      <l-icon :name="selectedTask.status === 'completed' ? 'CheckCircle2' : 'Languages'" :size="14"></l-icon>
+                      <span>3. AI 翻译{{ selectedTask.status === 'running' && selectedTask.stage === 'transcribe_and_translate' ? '（并行中）' : '' }}</span>
+                    </span>
+                    <span v-if="stageLogCount(selectedTask, 'translate')" class="mono" style="font-size: 10.5px; opacity: 0.75;">
+                      {{ stageLogCount(selectedTask, 'translate') }}
+                    </span>
+                  </button>
                 </div>
 
                 <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 14px;">
@@ -1476,20 +1500,101 @@
                   </div>
                 </div>
 
-                <!-- Logs with Level Filter -->
+                <!-- Logs with Stage Filter & Split-Pane Toggle -->
                 <div class="panel-header" style="margin-bottom: 8px;">
-                  <span class="field-label">运行日志</span>
-                  <div class="segmented">
-                    <button class="segmented-item" :class="{ active: logFilter === 'all' }" @click="logFilter = 'all'">全部</button>
-                    <button class="segmented-item" :class="{ active: logFilter === 'important' }" @click="logFilter = 'important'">关键步骤</button>
-                    <button class="segmented-item" :class="{ active: logFilter === 'err' }" @click="logFilter = 'err'">警告 / 错误</button>
+                  <div class="panel-title-group">
+                    <span class="field-label">运行日志</span>
+                    <span v-if="!taskSplitMode && taskLogChannel !== 'all'" class="badge accent">
+                      {{ taskLogChannel === 'split' ? '1. 无损分轨' : taskLogChannel === 'transcribe' ? '2. 日文转录' : '3. AI 翻译' }}
+                    </span>
+                    <button
+                      v-if="!taskSplitMode && taskLogChannel !== 'all'"
+                      class="btn btn-ghost btn-sm"
+                      style="height: 22px; padding: 0 6px; font-size: 11px;"
+                      @click="taskLogChannel = 'all'"
+                    >
+                      查看全部
+                    </button>
+                  </div>
+                  <div class="btn-group">
+                    <button
+                      class="btn btn-sm"
+                      :class="taskSplitMode ? 'btn-primary' : 'btn-secondary'"
+                      title="拆分左右分栏同时查看不同阶段日志"
+                      @click="toggleTaskSplit"
+                    >
+                      <l-icon name="Columns2" :size="12"></l-icon> 分栏
+                    </button>
+                    <div class="segmented">
+                      <button class="segmented-item" :class="{ active: logFilter === 'all' }" @click="logFilter = 'all'">全部</button>
+                      <button class="segmented-item" :class="{ active: logFilter === 'important' }" @click="logFilter = 'important'">关键步骤</button>
+                      <button class="segmented-item" :class="{ active: logFilter === 'err' }" @click="logFilter = 'err'">警告 / 错误</button>
+                    </div>
                   </div>
                 </div>
-                <div class="log-terminal" style="height: 260px;">
-                  <div v-for="(entry, i) in filteredLogs(selectedTask)" :key="i" class="log-line" :class="entry.level || 'log'">
-                    <span class="log-ts">[{{ entry.ts }}]</span>{{ entry.message }}
+
+                <div v-if="taskSplitMode" class="log-split-grid" style="height: 320px;">
+                  <div class="log-pane">
+                    <div class="log-pane-head">
+                      <div class="log-pane-tabs">
+                        <button class="log-pane-tab" :class="{ active: taskLeftChannel === 'split' }" @click="taskLeftChannel = 'split'">分轨</button>
+                        <button class="log-pane-tab" :class="{ active: taskLeftChannel === 'transcribe' }" @click="taskLeftChannel = 'transcribe'">转录</button>
+                        <button class="log-pane-tab" :class="{ active: taskLeftChannel === 'translate' }" @click="taskLeftChannel = 'translate'">翻译</button>
+                        <button class="log-pane-tab" :class="{ active: taskLeftChannel === 'all' }" @click="taskLeftChannel = 'all'">全部</button>
+                      </div>
+                      <span class="mono" style="font-size: 10.5px; color: var(--text-tertiary);">
+                        {{ channelLogs(selectedTask, taskLeftChannel, logFilter).length }} 行
+                      </span>
+                    </div>
+                    <div class="log-terminal">
+                      <div
+                        v-for="(entry, i) in channelLogs(selectedTask, taskLeftChannel, logFilter)"
+                        :key="i"
+                        class="log-line"
+                        :class="entry.level || 'log'"
+                      >
+                        <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, taskLeftChannel) }}
+                      </div>
+                      <div v-if="!channelLogs(selectedTask, taskLeftChannel, logFilter).length" class="field-hint" style="padding: 10px 0;">暂无该阶段日志</div>
+                    </div>
                   </div>
-                  <div v-if="!filteredLogs(selectedTask).length" class="field-hint" style="padding: 12px 0;">暂无符合筛选条件的日志</div>
+
+                  <div class="log-pane">
+                    <div class="log-pane-head">
+                      <div class="log-pane-tabs">
+                        <button class="log-pane-tab" :class="{ active: taskRightChannel === 'split' }" @click="taskRightChannel = 'split'">分轨</button>
+                        <button class="log-pane-tab" :class="{ active: taskRightChannel === 'transcribe' }" @click="taskRightChannel = 'transcribe'">转录</button>
+                        <button class="log-pane-tab" :class="{ active: taskRightChannel === 'translate' }" @click="taskRightChannel = 'translate'">翻译</button>
+                        <button class="log-pane-tab" :class="{ active: taskRightChannel === 'all' }" @click="taskRightChannel = 'all'">全部</button>
+                      </div>
+                      <span class="mono" style="font-size: 10.5px; color: var(--text-tertiary);">
+                        {{ channelLogs(selectedTask, taskRightChannel, logFilter).length }} 行
+                      </span>
+                    </div>
+                    <div class="log-terminal">
+                      <div
+                        v-for="(entry, i) in channelLogs(selectedTask, taskRightChannel, logFilter)"
+                        :key="i"
+                        class="log-line"
+                        :class="entry.level || 'log'"
+                      >
+                        <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, taskRightChannel) }}
+                      </div>
+                      <div v-if="!channelLogs(selectedTask, taskRightChannel, logFilter).length" class="field-hint" style="padding: 10px 0;">暂无该阶段日志</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-else class="log-terminal" style="height: 300px;">
+                  <div
+                    v-for="(entry, i) in channelLogs(selectedTask, taskLogChannel, logFilter)"
+                    :key="i"
+                    class="log-line"
+                    :class="entry.level || 'log'"
+                  >
+                    <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, taskLogChannel) }}
+                  </div>
+                  <div v-if="!channelLogs(selectedTask, taskLogChannel, logFilter).length" class="field-hint" style="padding: 12px 0;">暂无符合筛选条件的日志</div>
                 </div>
               </div>
             </div>
@@ -1738,7 +1843,7 @@
           <!-- Top Drag Handle (drag vertically to resize; overlays workspace content; dblclick resets) -->
           <div
             class="dock-resize-handle"
-            title="上下拖动调节控制台高度（最低 180px · 双击重置默认高度）"
+            title="上下拖动调节控制台高度（最低 220px · 双击重置默认高度）"
             @pointerdown="startDockResize"
             @click.stop
             @dblclick.stop="resetDockHeight"
@@ -1838,31 +1943,86 @@
           </div>
 
           <div v-if="dockExpanded" class="dock-body">
-            <!-- Inline Pipeline Stages in Dock -->
-            <div v-if="activeTask && activeTask.kind === 'pipeline'" class="dock-stages">
-              <span
-                class="dock-stage-chip"
-                :class="{
-                  done: activeTask.status === 'completed' || activeTask.stage_index > 1,
-                  active: activeTask.status === 'running' && activeTask.stage_index === 1
-                }"
-              >1. 无损分轨</span>
-              <l-icon name="ChevronRight" :size="12"></l-icon>
-              <span
-                class="dock-stage-chip"
-                :class="{
-                  done: activeTask.status === 'completed' || activeTask.stage_index > 2,
-                  active: activeTask.status === 'running' && activeTask.stage_index === 2
-                }"
-              >2. 日文转录</span>
-              <l-icon name="ChevronRight" :size="12"></l-icon>
-              <span
-                class="dock-stage-chip"
-                :class="{
-                  done: activeTask.status === 'completed',
-                  active: activeTask.status === 'running' && (activeTask.stage_index === 3 || activeTask.stage === 'transcribe_and_translate')
-                }"
-              >3. AI 翻译{{ activeTask.status === 'running' && activeTask.stage === 'transcribe_and_translate' ? ' · 并行' : '' }}</span>
+            <!-- Compact Subbar: Clickable Stage Filter Tabs + Inline Token Stats + Split Toggle -->
+            <div class="dock-subbar">
+              <div v-if="activeTask && activeTask.kind === 'pipeline'" class="dock-stages">
+                <button
+                  class="dock-stage-chip"
+                  :class="{
+                    done: activeTask.status === 'completed' || activeTask.stage_index > 1,
+                    active: activeTask.status === 'running' && activeTask.stage_index === 1,
+                    viewing: !dockSplitMode && dockLogChannel === 'split'
+                  }"
+                  title="点击只看无损分轨日志"
+                  @click="selectDockStage('split')"
+                >
+                  1. 无损分轨
+                  <span v-if="stageLogCount(activeTask, 'split')" class="mono" style="opacity: 0.72;">
+                    {{ stageLogCount(activeTask, 'split') }}
+                  </span>
+                </button>
+                <l-icon name="ChevronRight" :size="11"></l-icon>
+                <button
+                  class="dock-stage-chip"
+                  :class="{
+                    done: activeTask.status === 'completed' || activeTask.stage_index > 2,
+                    active: activeTask.status === 'running' && activeTask.stage_index === 2,
+                    viewing: !dockSplitMode && dockLogChannel === 'transcribe'
+                  }"
+                  title="点击只看日文转录日志"
+                  @click="selectDockStage('transcribe')"
+                >
+                  2. 日文转录
+                  <span v-if="stageLogCount(activeTask, 'transcribe')" class="mono" style="opacity: 0.72;">
+                    {{ stageLogCount(activeTask, 'transcribe') }}
+                  </span>
+                </button>
+                <l-icon name="ChevronRight" :size="11"></l-icon>
+                <button
+                  class="dock-stage-chip"
+                  :class="{
+                    done: activeTask.status === 'completed',
+                    active: activeTask.status === 'running' && (activeTask.stage_index === 3 || activeTask.stage === 'transcribe_and_translate'),
+                    viewing: !dockSplitMode && dockLogChannel === 'translate'
+                  }"
+                  title="点击只看 AI 翻译日志"
+                  @click="selectDockStage('translate')"
+                >
+                  3. AI 翻译{{ activeTask.status === 'running' && activeTask.stage === 'transcribe_and_translate' ? ' · 并行' : '' }}
+                  <span v-if="stageLogCount(activeTask, 'translate')" class="mono" style="opacity: 0.72;">
+                    {{ stageLogCount(activeTask, 'translate') }}
+                  </span>
+                </button>
+                <button
+                  v-if="!dockSplitMode && dockLogChannel !== 'all'"
+                  class="dock-stage-chip"
+                  title="恢复查看全部日志"
+                  @click="dockLogChannel = 'all'"
+                >
+                  全部
+                </button>
+              </div>
+
+              <div class="dock-subbar-right">
+                <div
+                  v-if="activeTask && activeTask.usage_stats && activeTask.usage_stats.api_calls"
+                  class="dock-token-compact"
+                  :title="'输入 ' + (activeTask.usage_stats.prompt_tokens || 0).toLocaleString() + ' / 命中 ' + (activeTask.usage_stats.cache_hit_tokens || 0).toLocaleString() + ' / 输出 ' + (activeTask.usage_stats.completion_tokens || 0).toLocaleString()"
+                >
+                  <span>请求 <b>{{ activeTask.usage_stats.api_calls }}</b></span>
+                  <span>缓存 <b>{{ cacheHitPct(activeTask.usage_stats) }}%</b></span>
+                  <span>总计 <b>{{ (activeTask.usage_stats.total_tokens || 0).toLocaleString() }}</b> tok</span>
+                </div>
+                <button
+                  class="btn btn-sm"
+                  style="height: 24px; padding: 0 8px; font-size: 11.5px;"
+                  :class="dockSplitMode ? 'btn-primary' : 'btn-secondary'"
+                  title="拆分左右分栏同时查看不同阶段日志"
+                  @click="toggleDockSplit"
+                >
+                  <l-icon name="Columns2" :size="12"></l-icon> 分栏
+                </button>
+              </div>
             </div>
 
             <div class="dock-progress-row">
@@ -1880,21 +2040,78 @@
               <span class="dock-progress-pct">{{ activeTask ? activeTask.percent : 0 }}%</span>
             </div>
 
-            <div v-if="activeTask && activeTask.usage_stats && activeTask.usage_stats.api_calls" class="token-inline">
-              <span>请求 <b>{{ activeTask.usage_stats.api_calls }}</b> 次</span>
-              <span>输入 <b>{{ (activeTask.usage_stats.prompt_tokens || 0).toLocaleString() }}</b></span>
-              <span>缓存命中 <b>{{ cacheHitPct(activeTask.usage_stats) }}%</b></span>
-              <span>输出 <b>{{ (activeTask.usage_stats.completion_tokens || 0).toLocaleString() }}</b></span>
-              <span>总计 <b>{{ (activeTask.usage_stats.total_tokens || 0).toLocaleString() }}</b> tokens</span>
+            <!-- Dual-Pane Split Logs View -->
+            <div v-if="dockSplitMode" class="log-split-grid">
+              <div class="log-pane">
+                <div class="log-pane-head">
+                  <div class="log-pane-tabs">
+                    <button class="log-pane-tab" :class="{ active: dockLeftChannel === 'split' }" @click="dockLeftChannel = 'split'">分轨</button>
+                    <button class="log-pane-tab" :class="{ active: dockLeftChannel === 'transcribe' }" @click="dockLeftChannel = 'transcribe'">转录</button>
+                    <button class="log-pane-tab" :class="{ active: dockLeftChannel === 'translate' }" @click="dockLeftChannel = 'translate'">翻译</button>
+                    <button class="log-pane-tab" :class="{ active: dockLeftChannel === 'all' }" @click="dockLeftChannel = 'all'">全部</button>
+                  </div>
+                  <span class="mono" style="font-size: 10.5px; color: var(--text-tertiary);">
+                    {{ channelLogs(activeTask, dockLeftChannel).length }} 行
+                  </span>
+                </div>
+                <div ref="dockLeftLogEl" class="log-terminal">
+                  <template v-if="channelLogs(activeTask, dockLeftChannel).length">
+                    <div
+                      v-for="(entry, idx) in channelLogs(activeTask, dockLeftChannel)"
+                      :key="idx"
+                      class="log-line"
+                      :class="entry.level || 'log'"
+                    >
+                      <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, dockLeftChannel) }}
+                    </div>
+                  </template>
+                  <div v-else class="field-hint">等待该阶段日志...</div>
+                </div>
+              </div>
+
+              <div class="log-pane">
+                <div class="log-pane-head">
+                  <div class="log-pane-tabs">
+                    <button class="log-pane-tab" :class="{ active: dockRightChannel === 'split' }" @click="dockRightChannel = 'split'">分轨</button>
+                    <button class="log-pane-tab" :class="{ active: dockRightChannel === 'transcribe' }" @click="dockRightChannel = 'transcribe'">转录</button>
+                    <button class="log-pane-tab" :class="{ active: dockRightChannel === 'translate' }" @click="dockRightChannel = 'translate'">翻译</button>
+                    <button class="log-pane-tab" :class="{ active: dockRightChannel === 'all' }" @click="dockRightChannel = 'all'">全部</button>
+                  </div>
+                  <span class="mono" style="font-size: 10.5px; color: var(--text-tertiary);">
+                    {{ channelLogs(activeTask, dockRightChannel).length }} 行
+                  </span>
+                </div>
+                <div ref="dockRightLogEl" class="log-terminal">
+                  <template v-if="channelLogs(activeTask, dockRightChannel).length">
+                    <div
+                      v-for="(entry, idx) in channelLogs(activeTask, dockRightChannel)"
+                      :key="idx"
+                      class="log-line"
+                      :class="entry.level || 'log'"
+                    >
+                      <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, dockRightChannel) }}
+                    </div>
+                  </template>
+                  <div v-else class="field-hint">等待该阶段日志...</div>
+                </div>
+              </div>
             </div>
 
-            <div ref="dockLogEl" class="log-terminal">
-              <template v-if="activeTask && activeTask.logs && activeTask.logs.length">
-                <div v-for="(entry, idx) in activeTask.logs" :key="idx" class="log-line" :class="entry.level || 'log'">
-                  <span class="log-ts">[{{ entry.ts }}]</span>{{ entry.message }}
+            <!-- Single-Pane Filtered Log View -->
+            <div v-else ref="dockLogEl" class="log-terminal">
+              <template v-if="activeTask && channelLogs(activeTask, dockLogChannel).length">
+                <div
+                  v-for="(entry, idx) in channelLogs(activeTask, dockLogChannel)"
+                  :key="idx"
+                  class="log-line"
+                  :class="entry.level || 'log'"
+                >
+                  <span class="log-ts">[{{ entry.ts }}]</span>{{ formatLogMessage(entry, dockLogChannel) }}
                 </div>
               </template>
-              <div v-else class="field-hint">控制台已就绪，启动任意任务后将在此实时流式输出进度与日志...</div>
+              <div v-else class="field-hint">
+                {{ activeTask && activeTask.logs && activeTask.logs.length ? '当前选中阶段暂无日志，点击上方阶段胶囊或「全部」切换' : '控制台已就绪，启动任意任务后将在此实时流式输出进度与日志...' }}
+              </div>
             </div>
           </div>
         </section>
