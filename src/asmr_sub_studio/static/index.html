@@ -435,7 +435,9 @@
             <header class="page-header">
               <div>
                 <h1 class="page-title">音视频转录</h1>
-                <p class="page-desc">支持 ChickenRice CLI（Windows CUDA + 音声优化 VAD）、跨平台 faster-whisper 与 macOS MLX 预留接口</p>
+                <p class="page-desc">
+                  {{ isMac ? '支持 macOS Apple Silicon 原生 Metal GPU 加速（mlx-whisper）与跨平台 faster-whisper' : '支持 Windows ChickenRice CLI（CUDA + 音声优化 VAD）与跨平台 faster-whisper' }}
+                </p>
               </div>
               <span v-if="saveState !== 'idle'" class="save-indicator" :class="{ saved: saveState === 'saved' }">
                 <l-icon :name="saveState === 'saved' ? 'Check' : 'Loader2'" :size="12" :class="{ spin: saveState === 'saving' }"></l-icon>
@@ -466,28 +468,46 @@
                 <h3 class="panel-title">转录引擎与模型</h3>
               </div>
 
-              <!-- Visual Backend Picker -->
-              <div class="choice-grid">
+              <!-- Visual Backend Picker (Platform-Aware) -->
+              <div class="choice-grid cols-2">
                 <button
+                  v-if="isWin"
                   class="choice-card"
                   :class="{ active: trForm.backend === 'chickenrice_cli' }"
-                  @click="trForm.backend = 'chickenrice_cli'"
+                  @click="selectTranscribeBackend('chickenrice_cli')"
                 >
                   <div class="choice-card-head">
                     <span class="choice-card-title">
                       <l-icon name="Zap" :size="14"></l-icon> ChickenRice CLI
                     </span>
                     <span class="badge" :class="env.chickenrice_infer?.ok ? 'ok' : 'warn'">
-                      {{ env.chickenrice_infer?.ok ? '就绪' : '未配置' }}
+                      {{ env.chickenrice_infer?.ok ? '就绪 · 推荐' : '未配置' }}
                     </span>
                   </div>
                   <div class="choice-card-desc">Windows 推荐 · 内置 CUDA 12.8 与音声优化 ONNX VAD</div>
                 </button>
 
                 <button
+                  v-if="isMac"
+                  class="choice-card"
+                  :class="{ active: trForm.backend === 'mlx_whisper' }"
+                  @click="selectTranscribeBackend('mlx_whisper')"
+                >
+                  <div class="choice-card-head">
+                    <span class="choice-card-title">
+                      <l-icon name="Sparkles" :size="14"></l-icon> mlx-whisper
+                    </span>
+                    <span class="badge" :class="env.mlx_whisper?.ok ? 'ok' : 'warn'">
+                      {{ env.mlx_whisper?.ok ? 'Metal 就绪 · 推荐' : 'uv sync --extra mac' }}
+                    </span>
+                  </div>
+                  <div class="choice-card-desc">macOS Apple Silicon 原生 Metal GPU 加速，支持 whisper-v3-turbo / kotoba</div>
+                </button>
+
+                <button
                   class="choice-card"
                   :class="{ active: trForm.backend === 'faster_whisper' }"
-                  @click="trForm.backend = 'faster_whisper'"
+                  @click="selectTranscribeBackend('faster_whisper')"
                 >
                   <div class="choice-card-head">
                     <span class="choice-card-title">
@@ -497,21 +517,7 @@
                       {{ env.faster_whisper_py?.ok ? '就绪' : '可选依赖' }}
                     </span>
                   </div>
-                  <div class="choice-card-desc">纯 Python 跨平台后端 · 支持 Win/Linux/Mac CPU</div>
-                </button>
-
-                <button
-                  class="choice-card"
-                  :class="{ active: trForm.backend === 'mlx_whisper' }"
-                  @click="trForm.backend = 'mlx_whisper'"
-                >
-                  <div class="choice-card-head">
-                    <span class="choice-card-title">
-                      <l-icon name="Sparkles" :size="14"></l-icon> mlx-whisper
-                    </span>
-                    <span class="badge">{{ isMac ? '预留' : '仅 macOS' }}</span>
-                  </div>
-                  <div class="choice-card-desc">macOS Apple Silicon Metal GPU 预留接口</div>
+                  <div class="choice-card-desc">纯 Python 跨平台后端 · {{ isMac ? 'Mac CPU (Apple Accelerate)' : '支持 Windows / Linux / macOS' }}</div>
                 </button>
               </div>
 
@@ -519,15 +525,30 @@
                 <div class="field">
                   <label class="field-label">模型预设</label>
                   <select v-model="trForm.model_preset" class="select" @change="onModelPresetChange">
-                    <option value="whisper_ja">whisper-ja-1.5B（日文原文转写 · 推荐再交 AI 翻）</option>
-                    <option value="chickenrice">海南鸡 v2（端到端日文直译中文）</option>
-                    <option value="custom">自定义模型路径 / HuggingFace ID</option>
+                    <template v-if="trForm.backend === 'mlx_whisper'">
+                      <option value="whisper_ja">whisper-large-v3-turbo（MLX 极速高精度 · 推荐）</option>
+                      <option value="mlx_large_v3">whisper-large-v3-mlx（MLX 最高精度）</option>
+                      <option value="mlx_kotoba">kotoba-whisper-v2.1-mlx（日语专精）</option>
+                      <option value="custom">自定义 MLX 模型目录 / HuggingFace ID</option>
+                    </template>
+                    <template v-else-if="trForm.backend === 'chickenrice_cli'">
+                      <option value="whisper_ja">whisper-ja-1.5B（日文原文转写 · 推荐再交 AI 翻）</option>
+                      <option value="chickenrice">海南鸡 v2（端到端日文直译中文）</option>
+                      <option value="custom">自定义模型路径 / HuggingFace ID</option>
+                    </template>
+                    <template v-else>
+                      <option value="whisper_ja">whisper-ja-1.5B-ct2（日文原文转写 · 自动下载或本地目录）</option>
+                      <option value="custom">自定义 CT2 模型目录 / HuggingFace ID</option>
+                    </template>
                   </select>
                 </div>
 
                 <div class="field">
                   <label class="field-label">计算模式</label>
-                  <select v-model="trForm.mode" class="select">
+                  <div v-if="trForm.backend === 'mlx_whisper'" class="input mono" style="display: flex; align-items: center; color: var(--text-secondary);">
+                    Apple Silicon Metal GPU（自动统一内存加速）
+                  </div>
+                  <select v-else v-model="trForm.mode" class="select">
                     <option value="gpu_standard">GPU 标准模式（最高精度，推荐）</option>
                     <option value="gpu_batch">GPU 高显存批处理加速</option>
                     <option value="gpu_low_vram">GPU 低显存模式（int8_float16）</option>
@@ -1280,24 +1301,31 @@
                 </div>
               </div>
 
-              <!-- Group 2: Transcribe (Any 1 Ready) -->
+              <!-- Group 2: Transcribe (Platform-Aware) -->
               <div class="env-group-card">
                 <div class="env-group-head">
-                  <span>02 转录引擎（二选一）</span>
+                  <span>02 转录引擎（满足其一）</span>
                   <span class="badge" :class="coreReadiness.transcribeOk ? 'ok' : 'warn'">
                     {{ coreReadiness.transcribeOk ? '就绪' : '待选配' }}
                   </span>
                 </div>
-                <div class="env-item">
+                <div v-if="isWin" class="env-item">
                   <div class="env-item-row">
-                    <span>ChickenRice CLI</span>
+                    <span>ChickenRice CLI (Windows)</span>
                     <span class="status-dot" :class="env.chickenrice_infer?.ok ? 'ok' : ''"></span>
                   </div>
                   <div class="env-item-path">{{ env.chickenrice_infer?.path || '未指定 infer.exe' }}</div>
                 </div>
-                <div class="env-item">
+                <div v-if="isMac" class="env-item">
                   <div class="env-item-row">
-                    <span>whisper-ja 模型</span>
+                    <span>mlx-whisper (Apple Silicon Metal)</span>
+                    <span class="status-dot" :class="env.mlx_whisper?.ok ? 'ok' : ''"></span>
+                  </div>
+                  <div class="env-item-path">{{ env.mlx_whisper?.ok ? '已安装（Metal GPU 可用）' : 'uv sync --extra mac' }}</div>
+                </div>
+                <div v-if="isWin || env.whisper_ja_model?.ok" class="env-item">
+                  <div class="env-item-row">
+                    <span>whisper-ja 本地模型 (CT2)</span>
                     <span class="status-dot" :class="env.whisper_ja_model?.ok ? 'ok' : ''"></span>
                   </div>
                   <div class="env-item-path">{{ env.whisper_ja_model?.path || '未指定含 model.bin 的目录' }}</div>
@@ -1308,13 +1336,6 @@
                     <span class="status-dot" :class="env.faster_whisper_py?.ok ? 'ok' : ''"></span>
                   </div>
                   <div class="env-item-path">{{ env.faster_whisper_py?.ok ? '已安装' : 'uv sync --extra faster-whisper' }}</div>
-                </div>
-                <div v-if="isMac" class="env-item">
-                  <div class="env-item-row">
-                    <span>mlx-whisper (Apple Silicon)</span>
-                    <span class="status-dot" :class="env.mlx_whisper?.ok ? 'ok' : ''"></span>
-                  </div>
-                  <div class="env-item-path">macOS Metal 预留接口</div>
                 </div>
               </div>
 
@@ -1368,7 +1389,7 @@
                 <div class="field">
                   <label class="field-label">FFmpeg 路径（留空自动查找 PATH / tools）</label>
                   <div class="input-row">
-                    <input id="set-ffmpeg" v-model="pathForm.ffmpeg_path" class="input mono" placeholder="ffmpeg / ffmpeg.exe" />
+                    <input id="set-ffmpeg" v-model="pathForm.ffmpeg_path" class="input mono" :placeholder="isWin ? 'ffmpeg.exe' : 'ffmpeg (如 /opt/homebrew/bin/ffmpeg)'" />
                     <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.ffmpeg_path, onSelect: (p) => (pathForm.ffmpeg_path = p[0]) })">浏览</button>
                   </div>
                 </div>
@@ -1376,13 +1397,13 @@
                 <div class="field">
                   <label class="field-label">FFprobe 路径（留空自动查找）</label>
                   <div class="input-row">
-                    <input id="set-ffprobe" v-model="pathForm.ffprobe_path" class="input mono" placeholder="ffprobe / ffprobe.exe" />
+                    <input id="set-ffprobe" v-model="pathForm.ffprobe_path" class="input mono" :placeholder="isWin ? 'ffprobe.exe' : 'ffprobe'" />
                     <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.ffprobe_path, onSelect: (p) => (pathForm.ffprobe_path = p[0]) })">浏览</button>
                   </div>
                 </div>
 
-                <div class="field span-2">
-                  <label class="field-label">ChickenRice infer.exe 路径（Windows 推荐）</label>
+                <div v-if="isWin" class="field span-2">
+                  <label class="field-label">ChickenRice infer.exe 路径（Windows 专用）</label>
                   <div class="input-row">
                     <input id="set-infer-exe" v-model="pathForm.infer_exe" class="input mono" placeholder="例如 /path/to/chickenrice/infer.exe" />
                     <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.infer_exe, onSelect: (p) => (pathForm.infer_exe = p[0]) })">浏览</button>
@@ -1390,9 +1411,11 @@
                 </div>
 
                 <div class="field span-2">
-                  <label class="field-label">日文转录模型目录（whisper-ja-1.5B-ct2）</label>
+                  <label class="field-label">
+                    {{ isMac ? '可选：faster-whisper 本地模型目录（mlx-whisper 会自动拉取 HuggingFace 模型）' : '日文转录模型目录（whisper-ja-1.5B-ct2）' }}
+                  </label>
                   <div class="input-row">
-                    <input id="set-whisper-ja" v-model="pathForm.whisper_ja_model_dir" class="input mono" placeholder="包含 model.bin 的目录路径" />
+                    <input id="set-whisper-ja" v-model="pathForm.whisper_ja_model_dir" class="input mono" placeholder="包含 model.bin 的目录路径（留空自动在线下载）" />
                     <button class="btn btn-secondary" @click="openFs({ mode: 'dir', initialPath: pathForm.whisper_ja_model_dir, onSelect: (p) => (pathForm.whisper_ja_model_dir = p[0]) })">浏览</button>
                   </div>
                 </div>
@@ -1400,7 +1423,7 @@
                 <div class="field">
                   <label class="field-label">llama-server 路径（本地 Sakura 推理）</label>
                   <div class="input-row">
-                    <input id="set-llama-server" v-model="pathForm.llama_server_path" class="input mono" placeholder="llama-server.exe" />
+                    <input id="set-llama-server" v-model="pathForm.llama_server_path" class="input mono" :placeholder="isWin ? 'llama-server.exe' : 'llama-server (brew install llama.cpp)'" />
                     <button class="btn btn-secondary" @click="openFs({ mode: 'file', initialPath: pathForm.llama_server_path, onSelect: (p) => (pathForm.llama_server_path = p[0]) })">浏览</button>
                   </div>
                 </div>

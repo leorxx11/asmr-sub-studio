@@ -23,6 +23,7 @@ from asmr_sub_studio import __version__
 from asmr_sub_studio.config import (
     AppSettings,
     check_environment,
+    default_transcribe_backend,
     load_settings,
     save_settings,
 )
@@ -42,6 +43,7 @@ from asmr_sub_studio.core.chapters import (
 from asmr_sub_studio.core.transcriber import (
     TranscribeRequest,
     get_transcriber_backend,
+    resolve_transcribe_model_path,
 )
 from asmr_sub_studio.core.translator import (
     DEFAULT_GENERAL_PROMPTS,
@@ -103,7 +105,7 @@ class MergeSubtitlesPayload(BaseModel):
 
 class TranscribePayload(BaseModel):
     inputs: list[str]
-    backend: str = "chickenrice_cli"
+    backend: str = Field(default_factory=default_transcribe_backend)
     model_preset: str = "whisper_ja"
     custom_model_path: str = ""
     task: str = "transcribe"
@@ -153,7 +155,7 @@ class PipelineStartPayload(BaseModel):
     output_dir: str = ""
     chapters: list[ChapterItemPayload]
     media_tags: dict[str, str] = Field(default_factory=dict)
-    transcribe_backend: str = "chickenrice_cli"
+    transcribe_backend: str = Field(default_factory=default_transcribe_backend)
     transcribe_model_preset: str = "whisper_ja"
     transcribe_custom_model: str = ""
     transcribe_mode: str = "gpu_standard"
@@ -542,11 +544,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="请至少提供一个有效的音视频文件或文件夹路径。")
 
         s = load_settings()
-        model_path = ""
-        if payload.model_preset == "whisper_ja":
-            model_path = s.whisper_ja_model_dir
-        elif payload.model_preset == "custom":
-            model_path = payload.custom_model_path.strip()
+        model_path = resolve_transcribe_model_path(
+            backend=payload.backend,
+            model_preset=payload.model_preset,
+            custom_model_path=payload.custom_model_path,
+            whisper_ja_model_dir=s.whisper_ja_model_dir,
+        )
 
         req = TranscribeRequest(
             inputs=valid,
@@ -708,7 +711,7 @@ def create_app() -> FastAPI:
                 all_written: list[Path] = []
                 for idx, fp in enumerate(files, start=1):
                     file_idx_holder[0] = idx - 1
-                    rec.add_log(f"--- [{idx}/{len(files)}] {fp.name} ---", "info")
+                    rec.add_log(f"▶ [{idx}/{len(files)}] 开始翻译：{fp.name}", "info")
                     target_dir = Path(out_dir_str) if out_dir_str else fp.parent
                     out_base = target_dir / f"{fp.stem}{suffix}"
                     written = tr.translate_file(
@@ -771,7 +774,7 @@ def create_app() -> FastAPI:
             try:
                 # 1. Lossless Split (0% -> 15%)
                 rec.set_stage("split", 1, 3, detail=f"步骤 1/3 无损分轨（0/{len(chs)} 轨）")
-                rec.add_log(f"【步骤 1/3】无损分轨：{src.name} → {out_dir}", "info")
+                rec.add_log(f"━━ 步骤 1/3 · 无损分轨：{src.name}（{len(chs)} 轨）━━", "info")
                 split_files, manifest = split_media_by_chapters(
                     media_path=src,
                     chapters=chs,
@@ -791,13 +794,14 @@ def create_app() -> FastAPI:
                 # 2. Transcribe Japanese to temp _ja_srt (15% -> 50%)
                 rec.set_stage("transcribe", 2, 3, detail=f"步骤 2/3 日文转录（共 {len(split_files)} 轨）")
                 rec.set_progress(0, len(split_files), detail=f"步骤 2/3 准备转录（共 {len(split_files)} 轨）", percent=15.0)
-                rec.add_log(f"【步骤 2/3】分轨日文转录（共 {len(split_files)} 轨）...", "info")
+                rec.add_log(f"━━ 步骤 2/3 · 日文转录（共 {len(split_files)} 轨）━━", "info")
                 ja_tmp.mkdir(parents=True, exist_ok=True)
-                model_path = s.whisper_ja_model_dir
-                if payload.transcribe_model_preset == "custom" and payload.transcribe_custom_model.strip():
-                    model_path = payload.transcribe_custom_model.strip()
-                elif payload.transcribe_model_preset == "chickenrice":
-                    model_path = ""
+                model_path = resolve_transcribe_model_path(
+                    backend=payload.transcribe_backend,
+                    model_preset=payload.transcribe_model_preset,
+                    custom_model_path=payload.transcribe_custom_model,
+                    whisper_ja_model_dir=s.whisper_ja_model_dir,
+                )
 
                 t_req = TranscribeRequest(
                     inputs=[out_dir],
@@ -832,7 +836,7 @@ def create_app() -> FastAPI:
                 # 3. Translate each track to target VTT in out_dir (50% -> 100%)
                 rec.set_stage("translate", 3, 3, detail=f"步骤 3/3 AI 翻译（共 {len(ja_srts)} 轨）")
                 rec.set_progress(0, len(ja_srts), detail="步骤 3/3 AI 翻译准备中...", percent=50.0)
-                rec.add_log(f"【步骤 3/3】按轨全上下文翻译（共 {len(ja_srts)} 轨）...", "info")
+                rec.add_log(f"━━ 步骤 3/3 · AI 翻译（共 {len(ja_srts)} 轨）━━", "info")
                 if payload.translate_engine == "sakura_local":
                     llama_manager.port = s.llama_port
                     llama_manager.ensure_started(
@@ -887,7 +891,7 @@ def create_app() -> FastAPI:
                 all_written: list[Path] = []
                 for idx, fp in enumerate(ja_srts, start=1):
                     track_idx_holder[0] = idx - 1
-                    rec.add_log(f"翻译 [{idx}/{len(ja_srts)}] {fp.stem}", "info")
+                    rec.add_log(f"▶ [{idx}/{len(ja_srts)}] 开始翻译：{fp.stem}", "info")
                     written = tr.translate_file(
                         input_path=fp,
                         output_base=out_dir / fp.stem,

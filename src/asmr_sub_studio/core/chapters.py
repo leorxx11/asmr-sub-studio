@@ -306,8 +306,8 @@ def split_media_by_chapters(
         if log_cb:
             sz_mb = out_file.stat().st_size / (1024 * 1024)
             log_cb(
-                f"[{idx}/{total}] {format_hms_ms(ch.start_ms)} -> {format_hms_ms(ch.end_ms)}  {out_file.name} ({sz_mb:.1f} MB)",
-                "info",
+                f"  ✓ [{idx}/{total}] {format_hms_ms(ch.start_ms)} → {format_hms_ms(ch.end_ms)} · {out_file.name} ({sz_mb:.1f} MB)",
+                "ok",
             )
         if progress_cb:
             progress_cb(idx, total)

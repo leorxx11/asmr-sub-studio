@@ -52,6 +52,21 @@ def _find_binary(configured: str, *names: str) -> str:
     return configured
 
 
+def _module_available(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
+
+
+def default_transcribe_backend() -> str:
+    """Choose the best transcription backend for the current OS."""
+    if sys.platform == "win32":
+        return "chickenrice_cli"
+    if sys.platform == "darwin" and _module_available("mlx_whisper"):
+        return "mlx_whisper"
+    return "faster_whisper"
+
+
 class AppSettings(BaseModel):
     """Persisted in gitignored `data/settings.json`; secrets are masked in API responses."""
 
@@ -65,8 +80,8 @@ class AppSettings(BaseModel):
     default_library_dir: str = ""
 
     # Transcription defaults
-    transcribe_backend: str = "chickenrice_cli"  # chickenrice_cli | faster_whisper | mlx_whisper
-    transcribe_model_preset: str = "whisper_ja"  # whisper_ja | chickenrice | custom
+    transcribe_backend: str = Field(default_factory=default_transcribe_backend)  # chickenrice_cli | faster_whisper | mlx_whisper
+    transcribe_model_preset: str = "whisper_ja"  # whisper_ja | chickenrice | mlx_large_v3 | mlx_kotoba | custom
     transcribe_custom_model: str = ""
     transcribe_mode: str = "gpu_standard"  # gpu_standard | gpu_batch | gpu_low_vram | cpu
     transcribe_task: str = "transcribe"  # transcribe | translate
@@ -180,25 +195,26 @@ def save_settings(settings: AppSettings) -> Path:
     return path
 
 
-def _module_available(name: str) -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec(name) is not None
-
-
 def check_environment(settings: AppSettings) -> dict[str, Any]:
     ff = settings.resolved_ffmpeg()
     fp = settings.resolved_ffprobe()
     ls = settings.resolved_llama_server()
+    is_win = sys.platform == "win32"
+    is_mac = sys.platform == "darwin"
+    is_arm = platform.machine().lower() in ("arm64", "aarch64")
     return {
         "os": platform.system(),
         "arch": platform.machine(),
         "python": platform.python_version(),
+        "is_windows": is_win,
+        "is_macos": is_mac,
+        "is_apple_silicon": is_mac and is_arm,
         "ffmpeg": {"ok": bool(ff and Path(ff).exists()), "path": ff},
         "ffprobe": {"ok": bool(fp and Path(fp).exists()), "path": fp},
         "chickenrice_infer": {
-            "ok": bool(settings.infer_exe and Path(settings.infer_exe).exists()),
+            "ok": bool(is_win and settings.infer_exe and Path(settings.infer_exe).exists()),
             "path": settings.infer_exe,
+            "windows_only": True,
         },
         "whisper_ja_model": {
             "ok": bool(

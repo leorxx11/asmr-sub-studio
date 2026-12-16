@@ -114,7 +114,7 @@ def test_sakura_and_deepseek_translator_protocols(tmp_path: Path):
         srv.shutdown()
 
 
-def test_mlx_backend_placeholder_raises_helpful_error():
+def test_mlx_backend_raises_helpful_error_when_unavailable():
     backend = MlxWhisperBackend()
-    with pytest.raises(NotImplementedError, match="mlx-whisper"):
+    with pytest.raises(RuntimeError, match="mlx-whisper"):
         backend.run(TranscribeRequest(inputs=[]), lambda _m, _l: None, threading.Event())

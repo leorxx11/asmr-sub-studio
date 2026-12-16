@@ -889,21 +889,23 @@ class SubtitleTranslator:
             raise ValueError(f"No valid subtitle entries found in {input_path.name}")
 
         self._media_metadata = ""
+        has_meta = False
         if self.prompt_mode == "general_json":
             self._media_metadata = self._collect_media_metadata(input_path)
-            if "\n" in self._media_metadata:
-                self._log("已自动提取媒体/章节元数据并注入 AI 上下文。", "info")
+            has_meta = "\n" in self._media_metadata
 
         self._full_track_text = ""
+        ctx_tag = ""
         if self.prompt_mode == "general_json" and self.full_track_context:
             total_chars = sum(len(e.text) for e in entries)
             if total_chars <= 35000:
                 self._full_track_text = "\n".join(
                     f"{idx}: {e.text.replace(chr(10), ' ').strip()}" for idx, e in enumerate(entries, start=1)
                 )
-                self._log(f"已启用「全轨全文上下文」（{total_chars:,} 字固定前缀，自动命中缓存）。", "info")
+                ctx_tag = f" · 全轨缓存 {total_chars:,} 字"
             else:
-                self._log(f"全文较长（{total_chars:,} 字 > 35,000），回退为滑动窗口上下文。", "warn")
+                ctx_tag = " · 滑动窗口上下文"
+                self._log(f"  ├ 全文较长（{total_chars:,} 字 > 35,000），回退为滑动窗口上下文", "warn")
 
         ckpt_path = Path(f"{output_base}.progress.json")
         done_map: dict[int, str] = {}
@@ -913,18 +915,19 @@ class SubtitleTranslator:
                 if saved.get("total") == total and isinstance(saved.get("translations"), dict):
                     done_map = {int(k): str(v) for k, v in saved["translations"].items()}
                     if done_map:
-                        self._log(f"恢复断点进度：{len(done_map)}/{total} 条。", "info")
+                        self._log(f"  ├ 恢复断点进度：{len(done_map)}/{total} 句", "info")
             except Exception:
                 done_map = {}
 
         start_ts = time.time()
         initial_done = len(done_map)
+        meta_tag = " · 含章节元数据" if has_meta else ""
         think_tag = ""
         if self._is_deepseek_api() and self.prompt_mode != "sakura_v2":
-            think_tag = f"，思考={'开' if self.enable_thinking else '关'}"
+            think_tag = " · 思考开" if self.enable_thinking else ""
         self._log(
-            f"开始翻译：{input_path.name}（共 {total} 条，每批 {self.batch_size} 条，上文 {self.context_size} 条{think_tag}）",
-            "info",
+            f"  ├ 共 {total} 句（{self.batch_size} 句/批{ctx_tag}{meta_tag}{think_tag}）",
+            "log",
         )
 
         if self.progress_cb:
@@ -979,8 +982,8 @@ class SubtitleTranslator:
                 self.progress_cb(done_cnt, total, eta, dict(self.usage_stats))
 
             self._log(
-                f"[{done_cnt}/{total} | {done_cnt * 100 / total:5.1f}% | 约剩 {eta:.0f}s] "
-                f"{batch_ja[0][:24]} → {batch_zh[0][:30]}",
+                f"  ├ [{done_cnt}/{total} · {done_cnt * 100 / total:4.1f}% · 约剩 {eta:.0f}s] "
+                f"{batch_ja[0][:22]} → {batch_zh[0][:28]}",
                 "log",
             )
 
@@ -1002,5 +1005,7 @@ class SubtitleTranslator:
         except Exception:
             pass
 
-        self._log(self.format_usage_summary(), "ok")
+        elapsed_total = max(0.1, time.time() - start_ts)
+        out_names = ", ".join(w.name for w in written)
+        self._log(f"  ✓ 译文写出：{out_names}（{total} 句，耗时 {elapsed_total:.1f}s）", "ok")
         return written

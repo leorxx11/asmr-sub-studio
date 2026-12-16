@@ -122,13 +122,20 @@ const app = createApp({
       glossary: "",
     });
 
-    const isMac = computed(() => (env.value.os || "").toLowerCase() === "darwin");
+    const isMac = computed(() =>
+      Boolean(env.value.is_macos ?? (env.value.os || "").toLowerCase() === "darwin")
+    );
+    const isWin = computed(() =>
+      Boolean(env.value.is_windows ?? (env.value.os || "").toLowerCase() === "windows")
+    );
 
     const coreReadiness = computed(() => {
       const e = env.value;
       const ffmpegOk = Boolean(e.ffmpeg?.ok && e.ffprobe?.ok);
       const transcribeOk = Boolean(
-        e.chickenrice_infer?.ok || e.faster_whisper_py?.ok || (isMac.value && e.mlx_whisper?.ok)
+        (isWin.value && e.chickenrice_infer?.ok) ||
+          e.faster_whisper_py?.ok ||
+          (isMac.value && e.mlx_whisper?.ok)
       );
       const translateOk = Boolean(
         e.api_key_configured || (e.llama_server?.ok && e.sakura_gguf?.ok)
@@ -155,7 +162,16 @@ const app = createApp({
       pathForm.sakura_gguf_path = s.sakura_gguf_path || "";
       pathForm.default_library_dir = s.default_library_dir || "";
 
-      trForm.backend = s.transcribe_backend || "chickenrice_cli";
+      const fallbackBackend = isWin.value
+        ? "chickenrice_cli"
+        : isMac.value && env.value.mlx_whisper?.ok
+        ? "mlx_whisper"
+        : "faster_whisper";
+      let resolvedBackend = s.transcribe_backend || fallbackBackend;
+      if (!isWin.value && resolvedBackend === "chickenrice_cli") {
+        resolvedBackend = fallbackBackend;
+      }
+      trForm.backend = resolvedBackend;
       trForm.model_preset = s.transcribe_model_preset || "whisper_ja";
       trForm.custom_model = s.transcribe_custom_model || "";
       trForm.mode = s.transcribe_mode || "gpu_standard";
@@ -528,20 +544,34 @@ const app = createApp({
         faster_whisper: "faster-whisper",
         mlx_whisper: "mlx-whisper",
       };
-      const presetMap = {
-        whisper_ja: "whisper-ja",
-        chickenrice: "海南鸡 v2",
-        custom: "自定义模型",
-      };
+      const presetMap =
+        trForm.backend === "mlx_whisper"
+          ? {
+              whisper_ja: "whisper-v3-turbo",
+              mlx_large_v3: "whisper-large-v3",
+              mlx_kotoba: "kotoba-v2.1",
+              custom: "自定义 MLX 模型",
+            }
+          : {
+              whisper_ja: "whisper-ja",
+              chickenrice: "海南鸡 v2",
+              custom: "自定义模型",
+            };
       const modeMap = {
         gpu_standard: "GPU 标准",
         gpu_batch: "GPU 批处理",
         gpu_low_vram: "GPU 低显存",
         cpu: "CPU",
       };
+      const modeLabel =
+        trForm.backend === "mlx_whisper"
+          ? "Metal GPU"
+          : isMac.value && trForm.backend === "faster_whisper"
+          ? "CPU (Accelerate)"
+          : modeMap[trForm.mode] || trForm.mode;
       return {
         title: `${backendMap[trForm.backend] || trForm.backend} · ${presetMap[trForm.model_preset] || trForm.model_preset}`,
-        meta: `${modeMap[trForm.mode] || trForm.mode} · ${trForm.task === "transcribe" ? "日文转写" : "端到端直译"}`,
+        meta: `${modeLabel} · ${trForm.task === "transcribe" ? "日文转写" : "端到端直译"}`,
         ok:
           trForm.backend === "chickenrice_cli"
             ? Boolean(env.value.chickenrice_infer?.ok)
@@ -577,6 +607,25 @@ const app = createApp({
     // =========================================================================
     const trInputs = ref([]);
     const trOutDir = ref("");
+
+    function selectTranscribeBackend(backend) {
+      trForm.backend = backend;
+      if (backend === "mlx_whisper") {
+        if (!["whisper_ja", "mlx_large_v3", "mlx_kotoba", "custom"].includes(trForm.model_preset)) {
+          trForm.model_preset = "whisper_ja";
+        }
+        trForm.task = "transcribe";
+      } else if (backend === "faster_whisper") {
+        if (!["whisper_ja", "custom"].includes(trForm.model_preset)) {
+          trForm.model_preset = "whisper_ja";
+        }
+        trForm.task = "transcribe";
+      } else {
+        if (!["whisper_ja", "chickenrice", "custom"].includes(trForm.model_preset)) {
+          trForm.model_preset = "whisper_ja";
+        }
+      }
+    }
 
     function onModelPresetChange() {
       if (trForm.model_preset === "whisper_ja") trForm.task = "transcribe";
@@ -1083,6 +1132,7 @@ const app = createApp({
       trForm,
       tlForm,
       isMac,
+      isWin,
       coreReadiness,
       persistSettings,
       clearApiKey,
@@ -1120,6 +1170,7 @@ const app = createApp({
       // View 2: Transcribe
       trInputs,
       trOutDir,
+      selectTranscribeBackend,
       onModelPresetChange,
       toggleFormat,
       startTranscribe,

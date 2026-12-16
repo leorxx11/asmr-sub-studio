@@ -15,8 +15,8 @@
   - 按元数据原始标题命名单轨，支持按 RJ 号自动建文件夹，也支持将分轨译文字幕一键合并回完整整轨。
 - **可插拔转录后端**：
   - **Windows（推荐）**：直接调用 [Faster-Whisper-TransWithAI-ChickenRice](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice) 预编译版 `infer.exe`（支持 CUDA 11.8/12.2/12.8、RTX 50 系列、AMD ROCm 与音声优化 ONNX VAD）；
-  - **跨平台纯 Python**：可选 `faster-whisper` 后端（`uv sync --extra faster-whisper`）；
-  - **macOS Apple Silicon**：已预留 `mlx-whisper` Metal GPU 后端接口，当前 Mac 用户可先使用 `faster-whisper`（CPU + Apple Accelerate）。
+  - **macOS Apple Silicon（推荐）**：原生支持 **`mlx-whisper`** Metal GPU 加速（`uv sync --extra mac`），内置 `whisper-large-v3-turbo` / `whisper-large-v3-mlx` / `kotoba-whisper-v2.1` 预设；
+  - **跨平台纯 Python**：可选 `faster-whisper` 后端（`uv sync --extra faster-whisper`），支持 Windows / Linux / macOS。
 - **高质量 AI 字幕翻译**：
   - **DeepSeek API（默认 `deepseek-flash`）**：默认关闭思考模式（提速 5×+、零截断），支持**全轨全文上下文 + 自动前缀缓存**（缓存命中率可达 70%–90%+），自动将同目录章节元数据注入上下文推断角色官名，无需手写人名表；
   - **本地离线 Sakura-14B**：自动托管 `llama-server` 启停并释放显存（支持 Windows CUDA 与 macOS Metal），严格遵循 SakuraLLM v2.0 无 system prompt + 多轮前文规范；
@@ -53,15 +53,16 @@ uv run asmr-sub-studio
 ```
 
 > **可选依赖组**：
-> - 纯 Python `faster-whisper` 转录后端：`uv sync --extra faster-whisper`
-> - macOS MLX 预留依赖：`uv sync --extra mac`
+> - macOS Apple Silicon Metal GPU 转录（推荐）：`uv sync --extra mac`
+> - 纯 Python 跨平台 `faster-whisper` 转录后端：`uv sync --extra faster-whisper`
 
 ### 3. 首次配置（在 Web UI「04 环境与密钥设置」中完成）
 
 1. **FFmpeg / FFprobe**：若已在系统 `PATH` 中（如 macOS 执行 `brew install ffmpeg`）会自动识别，也可手动指定便携版路径。
-2. **转录模型（二选一）**：
+2. **转录模型（按平台选配）**：
    - **Windows 推荐**：下载 [Faster-Whisper-TransWithAI-ChickenRice](https://github.com/TransWithAI/Faster-Whisper-TransWithAI-ChickenRice/releases) 对应 CUDA 版本与 [`TransWithAI/whisper-ja-1.5B-ct2`](https://huggingface.co/TransWithAI/whisper-ja-1.5B-ct2)，在设置页填入 `infer.exe` 与模型目录；
-   - **跨平台**：安装 `--extra faster-whisper` 并在转录页选择 `faster_whisper` 后端。
+   - **macOS (Apple Silicon) 推荐**：安装 `uv sync --extra mac`，选择 `mlx-whisper` 后端（自动走 Metal GPU 并拉取 HuggingFace MLX 权重，无需任何 `.exe`）；
+   - **跨平台 / Intel Mac**：安装 `uv sync --extra faster-whisper` 并选择 `faster_whisper` 后端。
 3. **字幕翻译（任选或双配）**：
    - **DeepSeek API**：填入 API Key（或在 `.env` 设置 `DEEPSEEK_API_KEY`）；
    - **本地 SakuraLLM**：配置 `llama-server`（Windows 可从 [llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) 下载 CUDA 版；macOS 执行 `brew install llama.cpp`）与 [SakuraLLM GGUF 模型](https://huggingface.co/SakuraLLM)。
@@ -76,7 +77,7 @@ uv run asmr-sub-studio
 | 自动分轨（FFmpeg） | ✅ 支持 | ✅ `brew install ffmpeg` |
 | DeepSeek / OpenAI API 翻译 | ✅ 支持 | ✅ 支持 |
 | 本地 Sakura-14B (`llama.cpp`) | ✅ CUDA GPU | ✅ Metal GPU（统一内存） |
-| 日文转录 | ✅ ChickenRice `infer.exe` (CUDA/ROCm) / `faster-whisper` | 🟡 `faster-whisper` (CPU Accelerate)；`mlx-whisper` Metal 后端已预留接口 |
+| 日文转录 | ✅ ChickenRice `infer.exe` (CUDA/ROCm) / `faster-whisper` | ✅ `mlx-whisper` (Metal GPU 原生加速) / `faster-whisper` (CPU Accelerate) |
 
 ---
 
