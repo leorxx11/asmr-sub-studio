@@ -70,7 +70,9 @@
             <button class="nav-item" :class="{ active: activeView === 'tasks' }" @click="switchView('tasks')">
               <l-icon name="Activity" :size="15"></l-icon>
               <span>任务与产物</span>
-              <span v-if="runningTaskCount > 0" class="nav-badge running">{{ runningTaskCount }}</span>
+              <span v-if="runningTaskCount + queuedTaskCount > 0" class="nav-badge running">
+                {{ runningTaskCount + queuedTaskCount }}
+              </span>
               <span v-else-if="tasks.length" class="nav-badge">{{ tasks.length }}</span>
             </button>
             <button class="nav-item" :class="{ active: activeView === 'settings' }" @click="switchView('settings')">
@@ -126,11 +128,32 @@
             <header class="page-header">
               <div>
                 <h1 class="page-title">一条龙 / 无损分轨</h1>
-                <p class="page-desc">读取内置章节或粘贴网页时间表，无损切分单轨，或一键自动跑完「分轨 → 日文转录 → AI 译文 .vtt」</p>
+                <p class="page-desc">读取内置章节或粘贴网页时间表，支持单文件精调或批量添加多部作品排队依次跑完</p>
               </div>
-              <button class="btn btn-secondary btn-sm" @click="switchView('tools')">
-                <l-icon name="Scissors" :size="13"></l-icon> 字幕拆合工具
-              </button>
+              <div class="btn-group">
+                <div class="segmented">
+                  <button
+                    class="segmented-item"
+                    :class="{ active: pipelineMode === 'single' }"
+                    @click="pipelineMode = 'single'"
+                  >
+                    单文件精调
+                  </button>
+                  <button
+                    class="segmented-item"
+                    :class="{ active: pipelineMode === 'batch' }"
+                    @click="pipelineMode = 'batch'"
+                  >
+                    批量提交
+                    <span v-if="batchItems.length" class="badge accent mono" style="padding: 0 5px; font-size: 10px;">
+                      {{ batchItems.length }}
+                    </span>
+                  </button>
+                </div>
+                <button class="btn btn-secondary btn-sm" @click="switchView('tools')">
+                  <l-icon name="Scissors" :size="13"></l-icon> 字幕拆合
+                </button>
+              </div>
             </header>
 
             <!-- Transparent 3-Stage Pipeline Summary Strip -->
@@ -144,7 +167,12 @@
                 </div>
                 <div class="pipeline-node-value">FFmpeg 原始流复制</div>
                 <div class="pipeline-node-meta">
-                  {{ enabledChapters.length ? ('已选 ' + enabledChapters.length + ' 轨 · 零重编码') : '等待读取章节' }}
+                  <template v-if="pipelineMode === 'batch'">
+                    {{ readyBatchItems.length ? ('待提交 ' + readyBatchItems.length + ' 部 · 共 ' + batchTotalTracks + ' 轨') : '等待批量添加作品' }}
+                  </template>
+                  <template v-else>
+                    {{ enabledChapters.length ? ('已选 ' + enabledChapters.length + ' 轨 · 零重编码') : '等待读取章节' }}
+                  </template>
                 </div>
               </button>
 
@@ -171,6 +199,218 @@
               </button>
             </div>
 
+            <!-- ==========================================================
+                 BATCH MODE: Multi-Work Queue Submission
+                 ========================================================== -->
+            <div v-if="pipelineMode === 'batch'" class="panel">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <l-icon name="Layers" :size="15" style="color: var(--accent-text);"></l-icon>
+                  <h3 class="panel-title">批量作品队列</h3>
+                  <span v-if="batchItems.length" class="badge mono">{{ readyBatchItems.length }}/{{ batchItems.length }} 就绪</span>
+                </div>
+                <div class="btn-group">
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    :disabled="batchProbing"
+                    @click="openFs({
+                      mode: 'multi-file',
+                      defaultFilter: 'media',
+                      onSelect: (paths) => addBatchPaths(paths)
+                    })"
+                  >
+                    <l-icon name="FilePlus2" :size="13"></l-icon> 批量选文件
+                  </button>
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    :disabled="batchProbing"
+                    @click="openFs({
+                      mode: 'multi-dir',
+                      onSelect: (paths) => addBatchPaths(paths)
+                    })"
+                  >
+                    <l-icon name="FolderPlus" :size="13"></l-icon> 扫描文件夹
+                  </button>
+                  <button class="btn btn-ghost btn-sm" @click="batchShowPaste = !batchShowPaste">
+                    <l-icon name="ClipboardPaste" :size="13"></l-icon> 粘贴路径
+                  </button>
+                  <button
+                    v-if="missingChapterBatchCount > 0"
+                    class="btn btn-ghost btn-sm"
+                    @click="useSingleTrackForAllMissing"
+                  >
+                    <l-icon name="Zap" :size="13"></l-icon> 无章节均按单轨
+                  </button>
+                  <button v-if="batchItems.length" class="btn btn-ghost btn-sm" @click="clearBatchItems">
+                    <l-icon name="Trash2" :size="13"></l-icon> 清空
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="batchShowPaste" class="paste-box" style="margin-top: 0; margin-bottom: 12px;">
+                <textarea
+                  v-model="batchPasteText"
+                  class="textarea"
+                  rows="3"
+                  placeholder="每行粘贴一个音视频文件或文件夹路径，支持一次探测多部作品..."
+                  @keydown.ctrl.enter="applyBatchPaste"
+                ></textarea>
+                <div class="btn-group" style="justify-content: flex-end;">
+                  <button class="btn btn-ghost btn-sm" @click="batchShowPaste = false">取消</button>
+                  <button class="btn btn-primary btn-sm" @click="applyBatchPaste">探测并加入列表</button>
+                </div>
+              </div>
+
+              <div v-if="batchProbing" class="empty-state">
+                <l-icon name="Loader2" :size="20" class="spin"></l-icon>
+                <div class="empty-state-title">正在批量探测音视频元数据与内置章节...</div>
+              </div>
+
+              <div v-else-if="batchItems.length" class="batch-list">
+                <div
+                  v-for="(item, idx) in batchItems"
+                  :key="item.path"
+                  class="batch-item"
+                  :class="{ dimmed: !item.enabled }"
+                >
+                  <div class="batch-item-row">
+                    <input type="checkbox" v-model="item.enabled" />
+                    <div class="queue-icon">
+                      <l-icon name="FileAudio" :size="14"></l-icon>
+                    </div>
+                    <div class="batch-item-main">
+                      <div class="batch-item-title-row">
+                        <span class="batch-item-name truncate">{{ item.name }}</span>
+                        <span v-if="item.duration_str" class="badge mono">{{ item.duration_str }}</span>
+                      </div>
+                      <div class="batch-item-sub truncate">
+                        输出 → {{ item.output_dir || item.suggested_output_dir || '源文件同级目录' }}
+                      </div>
+                    </div>
+
+                    <div class="btn-group">
+                      <button
+                        v-if="item.chapters.length"
+                        class="badge ok"
+                        style="cursor: pointer;"
+                        title="点击展开查看或微调章节 / 输出目录"
+                        @click="item.expanded = !item.expanded"
+                      >
+                        <l-icon name="Check" :size="11"></l-icon>
+                        {{ item.chapters.length }} 轨就绪
+                      </button>
+                      <template v-else>
+                        <span class="badge warn">无内置章节</span>
+                        <button class="btn btn-secondary btn-sm" @click="useSingleTrackChapter(item)">按单轨</button>
+                        <button class="btn btn-ghost btn-sm" @click="item.expanded = !item.expanded">贴章节</button>
+                      </template>
+                      <button class="icon-btn" :title="item.expanded ? '收起' : '编辑目录与章节'" @click="item.expanded = !item.expanded">
+                        <l-icon :name="item.expanded ? 'ChevronUp' : 'ChevronDown'" :size="14"></l-icon>
+                      </button>
+                      <button class="icon-btn danger" title="移除" @click="removeBatchItem(idx)">
+                        <l-icon name="X" :size="13"></l-icon>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Optional Inline Expand for Custom Output Dir / Chapter Paste -->
+                  <div v-if="item.expanded" class="batch-item-expand">
+                    <div class="field">
+                      <label class="field-label">自定义输出目录（留空使用默认 RJ 子目录）</label>
+                      <div class="input-row">
+                        <input
+                          v-model="item.output_dir"
+                          class="input mono"
+                          :placeholder="item.suggested_output_dir || '留空自动生成'"
+                        />
+                        <button
+                          class="btn btn-secondary btn-sm"
+                          @click="openFs({ mode: 'dir', initialPath: item.output_dir || item.suggested_output_dir, onSelect: (p) => (item.output_dir = p[0]) })"
+                        >
+                          <l-icon name="FolderOpen" :size="12"></l-icon> 浏览
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <label class="field-label">
+                        <span>章节时间表（可粘贴修改后重新解析）</span>
+                        <span class="field-hint">当前 {{ item.chapters.length }} 轨</span>
+                      </label>
+                      <textarea
+                        v-model="item.pasteText"
+                        class="textarea"
+                        rows="3"
+                        placeholder="粘贴 00:00:00 标题 格式的时间表..."
+                      ></textarea>
+                      <div class="btn-group" style="justify-content: flex-end; margin-top: 4px;">
+                        <button class="btn btn-ghost btn-sm" @click="useSingleTrackChapter(item)">设为单轨直跑</button>
+                        <button class="btn btn-secondary btn-sm" @click="parseBatchItemChapters(item)">解析章节</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div v-else class="queue-empty">
+                <l-icon name="Layers" :size="24" style="color: var(--text-tertiary);"></l-icon>
+                <div class="empty-state-title">一次添加多部作品，自动排队依次跑完</div>
+                <div class="empty-state-desc">自动读取每部 .m4a / .mp4 的内置章节并按 RJ 号归档；后台按 FIFO 顺序逐个执行，安全不爆显存</div>
+                <div class="btn-group" style="margin-top: 6px;">
+                  <button
+                    class="btn btn-primary btn-sm"
+                    @click="openFs({
+                      mode: 'multi-file',
+                      defaultFilter: 'media',
+                      onSelect: (paths) => addBatchPaths(paths)
+                    })"
+                  >
+                    <l-icon name="FilePlus2" :size="13"></l-icon> 批量选择音视频
+                  </button>
+                  <button
+                    class="btn btn-secondary btn-sm"
+                    @click="openFs({
+                      mode: 'multi-dir',
+                      onSelect: (paths) => addBatchPaths(paths)
+                    })"
+                  >
+                    <l-icon name="FolderPlus" :size="13"></l-icon> 扫描整个文件夹
+                  </button>
+                </div>
+              </div>
+
+              <div class="action-footer">
+                <div class="action-footer-meta">
+                  <l-icon name="Info" :size="13"></l-icon>
+                  <span v-if="readyBatchItems.length">
+                    已就绪 <strong>{{ readyBatchItems.length }}</strong> 部作品（共 <strong>{{ batchTotalTracks }}</strong> 轨）· 自动顺序排队，避免 GPU 显存冲突
+                  </span>
+                  <span v-else>请添加至少 1 部包含章节（或设为单轨）的作品</span>
+                </div>
+                <div class="btn-group">
+                  <button
+                    class="btn btn-secondary"
+                    :disabled="batchSubmitting || !readyBatchItems.length"
+                    @click="runBatch('split')"
+                  >
+                    <l-icon name="Scissors" :size="14"></l-icon> 批量仅分轨 ({{ readyBatchItems.length }})
+                  </button>
+                  <button
+                    class="btn btn-primary"
+                    :disabled="batchSubmitting || !readyBatchItems.length"
+                    @click="runBatch('pipeline')"
+                  >
+                    <l-icon :name="batchSubmitting ? 'Loader2' : 'Rocket'" :size="14" :class="{ spin: batchSubmitting }"></l-icon>
+                    批量提交一条龙 ({{ readyBatchItems.length }})
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ==========================================================
+                 SINGLE MODE: Detailed Single-Work Editing
+                 ========================================================== -->
+            <template v-else>
             <!-- Card 1: Source Media & Output Directory -->
             <div class="panel">
               <div class="panel-header">
@@ -426,6 +666,7 @@
                 </div>
               </div>
             </div>
+            </template>
           </section>
 
           <!-- ============================================================
@@ -1068,8 +1309,11 @@
             <header class="page-header">
               <div>
                 <h1 class="page-title">任务与产物</h1>
-                <p class="page-desc">查看实时进度、Token 缓存统计、历史任务日志，并一键打开目录或试听验收译文字幕</p>
+                <p class="page-desc">查看实时进度、排队队列、Token 缓存统计与历史日志，一键打开目录或试听验收译文字幕</p>
               </div>
+              <button v-if="queuedTaskCount > 0" class="btn btn-danger btn-sm" @click="cancelQueuedTasks">
+                <l-icon name="Trash2" :size="13"></l-icon> 清空排队 ({{ queuedTaskCount }})
+              </button>
             </header>
 
             <div v-if="tasks.length" class="tasks-layout">
@@ -1082,11 +1326,20 @@
                   :class="{ active: selectedTask && selectedTask.task_id === t.task_id }"
                   @click="selectedTaskId = t.task_id"
                 >
-                  <span class="status-dot" :class="t.status === 'completed' ? 'ok' : t.status === 'failed' ? 'err' : t.status === 'cancelled' ? 'warn' : 'running'" style="margin-top: 5px;"></span>
+                  <span
+                    class="status-dot"
+                    :class="t.status === 'completed' ? 'ok' : t.status === 'failed' ? 'err' : t.status === 'cancelled' ? 'warn' : t.status === 'queued' ? 'queued' : 'running'"
+                    style="margin-top: 5px;"
+                  ></span>
                   <div style="min-width: 0; flex: 1;">
                     <div class="task-list-title truncate">{{ t.title }}</div>
                     <div class="task-list-meta">
-                      {{ t.status }} · {{ t.percent }}% · {{ t.elapsed_s }}s
+                      <template v-if="t.status === 'queued'">
+                        排队中{{ t.queue_position ? (' · 第 ' + t.queue_position + ' 位') : '' }}
+                      </template>
+                      <template v-else>
+                        {{ t.status }} · {{ t.percent }}% · {{ t.elapsed_s }}s
+                      </template>
                     </div>
                   </div>
                 </button>
@@ -1096,9 +1349,13 @@
               <div v-if="selectedTask" class="panel" style="margin-bottom: 0;">
                 <div class="panel-header">
                   <div class="panel-title-group">
-                    <span class="status-dot" :class="selectedTask.status === 'completed' ? 'ok' : selectedTask.status === 'failed' ? 'err' : selectedTask.status === 'cancelled' ? 'warn' : 'running'"></span>
+                    <span
+                      class="status-dot"
+                      :class="selectedTask.status === 'completed' ? 'ok' : selectedTask.status === 'failed' ? 'err' : selectedTask.status === 'cancelled' ? 'warn' : selectedTask.status === 'queued' ? 'queued' : 'running'"
+                    ></span>
                     <h3 class="panel-title truncate">{{ selectedTask.title }}</h3>
-                    <span class="badge mono">{{ selectedTask.percent }}%</span>
+                    <span v-if="selectedTask.status === 'queued'" class="badge">排队等待</span>
+                    <span v-else class="badge mono">{{ selectedTask.percent }}%</span>
                   </div>
                   <div class="btn-group">
                     <button v-if="selectedTask.output_dir" class="btn btn-secondary btn-sm" @click="openInFs(selectedTask.output_dir)">
@@ -1109,6 +1366,9 @@
                     </button>
                     <button v-if="selectedTask.status === 'completed' && selectedTask.kind === 'transcribe'" class="btn btn-secondary btn-sm" @click="handoffToTranslate(selectedTask)">
                       <l-icon name="ArrowRight" :size="13"></l-icon> 送去翻译
+                    </button>
+                    <button v-if="selectedTask.status === 'queued'" class="btn btn-danger btn-sm" @click="cancelActiveTask(selectedTask.task_id)">
+                      <l-icon name="X" :size="12"></l-icon> 取消排队
                     </button>
                     <button v-if="selectedTask.status === 'running'" class="btn btn-danger btn-sm" @click="cancelActiveTask(selectedTask.task_id)">
                       <l-icon name="Square" :size="12"></l-icon> 停止
@@ -1483,10 +1743,13 @@
             <div class="dock-left">
               <span
                 class="status-dot"
-                :class="!activeTask ? '' : activeTask.status === 'running' ? 'running' : activeTask.status === 'completed' ? 'ok' : activeTask.status === 'failed' ? 'err' : 'warn'"
+                :class="!activeTask ? '' : activeTask.status === 'running' ? 'running' : activeTask.status === 'queued' ? 'queued' : activeTask.status === 'completed' ? 'ok' : activeTask.status === 'failed' ? 'err' : 'warn'"
               ></span>
               <span class="dock-title truncate">
                 {{ activeTask ? activeTask.title : '空闲 · 等待任务' }}
+              </span>
+              <span v-if="queuedTaskCount > 0" class="badge accent mono">
+                排队 +{{ queuedTaskCount }}
               </span>
               <span v-if="activeTask" class="dock-meta truncate">
                 <template v-if="activeTask.detail">

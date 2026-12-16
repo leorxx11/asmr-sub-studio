@@ -99,3 +99,78 @@ def test_subtitle_preview_and_companion_audio(monkeypatch, tmp_path: Path):
     secret.write_text("SECRET=1", encoding="utf-8")
     assert client.get("/api/preview/media", params={"path": str(secret)}).status_code == 400
     assert client.get("/api/preview/subtitle", params={"path": str(secret)}).status_code == 400
+
+
+def test_task_manager_fifo_queue_and_cancel_queued():
+    import threading
+    import time
+
+    from asmr_sub_studio.tasks import TaskManager
+
+    tm = TaskManager()
+    gate = threading.Event()
+    started = threading.Event()
+    order: list[str] = []
+
+    def work1(_rec):
+        order.append("t1")
+        started.set()
+        gate.wait(timeout=3.0)
+        return {}
+
+    def work2(_rec):
+        order.append("t2")
+        return {}
+
+    def work3(_rec):
+        order.append("t3")
+        return {}
+
+    t1 = tm.start("pipeline", "Work 1", work1)
+    assert started.wait(timeout=2.0)
+    t2 = tm.start("pipeline", "Work 2", work2)
+    t3 = tm.start("pipeline", "Work 3", work3)
+
+    assert tm.get(t2.task_id).status == "queued"
+    assert tm.get(t3.task_id).status == "queued"
+    assert tm.queue_position(t2.task_id) == 1
+    assert tm.queue_position(t3.task_id) == 2
+
+    # Cancel t2 while queued
+    assert tm.cancel(t2.task_id) is True
+    assert tm.get(t2.task_id).status == "cancelled"
+    assert tm.queue_position(t3.task_id) == 1
+
+    # Release t1 -> t3 runs next, t2 is skipped
+    gate.set()
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        if tm.get(t3.task_id).status == "completed":
+            break
+        time.sleep(0.02)
+
+    assert tm.get(t1.task_id).status == "completed"
+    assert tm.get(t2.task_id).status == "cancelled"
+    assert tm.get(t3.task_id).status == "completed"
+    assert order == ["t1", "t3"]
+
+
+def test_batch_probe_and_cancel_queued_endpoint(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ASMR_STUDIO_DATA_DIR", str(tmp_path / "data"))
+    client = TestClient(create_app())
+
+    f1 = tmp_path / "RJ01000001.m4a"
+    f2 = tmp_path / "RJ01000002.mp3"
+    f1.write_bytes(b"fake1")
+    f2.write_bytes(b"fake2")
+
+    r = client.post("/api/chapters/probe-batch", json={"paths": [str(tmp_path)]})
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert len(items) == 2
+    assert {it["name"] for it in items} == {"RJ01000001.m4a", "RJ01000002.mp3"}
+    assert all("RJ0100000" in it["suggested_output_dir"] for it in items)
+
+    r_cancel = client.post("/api/tasks/cancel-queued")
+    assert r_cancel.status_code == 200
+    assert r_cancel.json()["cancelled_count"] == 0

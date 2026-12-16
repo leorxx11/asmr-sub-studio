@@ -25,6 +25,8 @@ export const api = {
 
   probeMedia: (path) =>
     request("/api/chapters/probe", { method: "POST", body: JSON.stringify({ path }) }),
+  probeBatch: (paths) =>
+    request("/api/chapters/probe-batch", { method: "POST", body: JSON.stringify({ paths }) }),
   parseChapters: (text, totalDurationMs = null) =>
     request("/api/chapters/parse", {
       method: "POST",
@@ -48,9 +50,12 @@ export const api = {
 
   startPipeline: (payload) =>
     request("/api/pipeline/start", { method: "POST", body: JSON.stringify(payload) }),
+  startBatchPipeline: (payload) =>
+    request("/api/pipeline/batch", { method: "POST", body: JSON.stringify(payload) }),
 
   listTasks: () => request("/api/tasks"),
   cancelTask: (taskId) => request(`/api/tasks/${taskId}/cancel`, { method: "POST" }),
+  cancelQueuedTasks: () => request("/api/tasks/cancel-queued", { method: "POST" }),
 
   previewSubtitle: (path) =>
     request(`/api/preview/subtitle?path=${encodeURIComponent(path)}`),

@@ -300,8 +300,9 @@ const app = createApp({
     }
 
     // =========================================================================
-    // View 1: Pipeline & Chapter Split
+    // View 1: Pipeline & Chapter Split (Single & Batch Queue)
     // =========================================================================
+    const pipelineMode = ref("single"); // single | batch
     const splitSource = ref("");
     const splitOutDir = ref("");
     const suggestedOutDir = ref("");
@@ -313,6 +314,178 @@ const app = createApp({
     const chapterText = ref("");
     const chapters = ref([]);
     const hoveredChapterIdx = ref(null);
+
+    // Batch Queue State
+    const batchItems = ref([]);
+    const batchProbing = ref(false);
+    const batchSubmitting = ref(false);
+    const batchShowPaste = ref(false);
+    const batchPasteText = ref("");
+
+    const readyBatchItems = computed(() =>
+      batchItems.value.filter((it) => it.enabled && it.chapters.length > 0)
+    );
+    const missingChapterBatchCount = computed(
+      () => batchItems.value.filter((it) => it.enabled && !it.chapters.length).length
+    );
+    const batchTotalTracks = computed(() =>
+      readyBatchItems.value.reduce((acc, it) => acc + it.chapters.length, 0)
+    );
+
+    async function addBatchPaths(rawPaths) {
+      const cleaned = (rawPaths || []).map(stripQuotes).filter(Boolean);
+      if (!cleaned.length) return;
+      batchProbing.value = true;
+      try {
+        const res = await api.probeBatch(cleaned);
+        const existing = new Set(batchItems.value.map((x) => x.path));
+        let added = 0;
+        let readyCount = 0;
+        (res.items || []).forEach((it) => {
+          if (existing.has(it.path)) return;
+          existing.add(it.path);
+          const chs = normalizeChapters(it.chapters || []);
+          if (chs.length) readyCount++;
+          batchItems.value.push({
+            path: it.path,
+            name: it.name,
+            duration_ms: it.duration_ms,
+            duration_str: it.duration_str || "",
+            chapters: chs,
+            tags: it.tags || {},
+            output_dir: "",
+            suggested_output_dir: it.suggested_output_dir || "",
+            error: it.error || "",
+            enabled: true,
+            expanded: false,
+            pasteText: chs.map((c) => `${c.start_str} ${c.title}`).join("\n"),
+          });
+          added++;
+        });
+        if (added > 0) {
+          toast(`已加入 ${added} 部作品（${readyCount} 部自动识别到内置章节）`, "ok");
+        } else {
+          toast("所选文件已在批量列表中", "info");
+        }
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        batchProbing.value = false;
+      }
+    }
+
+    function applyBatchPaste() {
+      const lines = batchPasteText.value
+        .split(/\r?\n/)
+        .map(stripQuotes)
+        .filter(Boolean);
+      batchShowPaste.value = false;
+      batchPasteText.value = "";
+      if (lines.length) addBatchPaths(lines);
+    }
+
+    function useSingleTrackChapter(item) {
+      const { name } = splitPathParts(item.path);
+      const dot = name.lastIndexOf(".");
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      item.chapters = normalizeChapters([
+        {
+          index: 1,
+          start_ms: 0,
+          end_ms: item.duration_ms || null,
+          title: stem || "Track 01",
+        },
+      ]);
+      item.pasteText = `00:00:00 ${stem || "Track 01"}`;
+      item.enabled = true;
+    }
+
+    function useSingleTrackForAllMissing() {
+      let n = 0;
+      batchItems.value.forEach((it) => {
+        if (!it.chapters.length) {
+          useSingleTrackChapter(it);
+          n++;
+        }
+      });
+      if (n > 0) toast(`已将 ${n} 部无内置章节的作品设为整轨直跑`, "ok");
+    }
+
+    async function parseBatchItemChapters(item) {
+      const txt = (item.pasteText || "").trim();
+      if (!txt) return toast("请先粘贴该作品的章节时间表", "err");
+      try {
+        const res = await api.parseChapters(txt, item.duration_ms);
+        item.chapters = normalizeChapters(res.chapters || []);
+        toast(`${item.name} 已解析 ${item.chapters.length} 个章节`, "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    }
+
+    function removeBatchItem(idx) {
+      batchItems.value.splice(idx, 1);
+    }
+
+    function clearBatchItems() {
+      batchItems.value = [];
+    }
+
+    async function runBatch(mode = "pipeline") {
+      const targets = readyBatchItems.value;
+      if (!targets.length) {
+        return toast("没有可提交的就绪作品（请先添加文件并确保包含章节或设为单轨）", "err");
+      }
+      if (mode === "pipeline" && !tlForm.formats.length) {
+        return toast("请至少在翻译设置中勾选一种输出格式", "err");
+      }
+      batchSubmitting.value = true;
+      try {
+        const res = await api.startBatchPipeline({
+          mode,
+          items: targets.map((it) => ({
+            source_path: it.path,
+            output_dir: stripQuotes(it.output_dir),
+            chapters: it.chapters.map((c, idx) => ({
+              index: idx + 1,
+              start_ms: c.start_ms,
+              end_ms: c.end_ms,
+              title: c.title.trim() || `Track ${idx + 1}`,
+            })),
+            media_tags: it.tags || {},
+          })),
+          transcribe_backend: trForm.backend,
+          transcribe_model_preset: trForm.model_preset,
+          transcribe_custom_model: trForm.custom_model.trim(),
+          transcribe_mode: trForm.mode,
+          translate_engine: tlForm.engine,
+          translate_base_url: tlForm.base_url.trim(),
+          translate_model: tlForm.model.trim(),
+          new_api_key: tlApiKeyInput.value.trim() || null,
+          custom_system_prompt: tlForm.custom_prompt.trim(),
+          glossary: tlForm.glossary.trim(),
+          enable_thinking: tlForm.enable_thinking,
+          full_track_context: tlForm.full_track_context,
+          batch_size: Number(tlForm.batch_size || 15),
+          context_size: Number(tlForm.context_size || 6),
+          output_style: tlForm.output_style,
+          formats: [...tlForm.formats],
+        });
+        toast(
+          `已批量提交 ${res.count} 个${mode === "split" ? "分轨" : "一条龙"}任务，按顺序自动执行`,
+          "ok"
+        );
+        // Remove submitted items from the draft batch list
+        const submittedSet = new Set(targets.map((t) => t.path));
+        batchItems.value = batchItems.value.filter((it) => !submittedSet.has(it.path));
+        dockExpanded.value = true;
+        await syncQueueAndAttach(res.task_ids?.[0]);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        batchSubmitting.value = false;
+      }
+    }
 
     const enabledChapters = computed(() =>
       chapters.value.filter((c) => c.enabled !== false)
@@ -496,7 +669,7 @@ const app = createApp({
           chapters: chPayload,
           media_tags: mediaTags.value,
         });
-        attachTask(res.task_id);
+        await onTaskSubmitted(res.task_id);
       } catch (err) {
         toast(err.message, "err");
       }
@@ -531,7 +704,7 @@ const app = createApp({
           output_style: tlForm.output_style,
           formats: [...tlForm.formats],
         });
-        attachTask(res.task_id);
+        await onTaskSubmitted(res.task_id);
       } catch (err) {
         toast(err.message, "err");
       }
@@ -656,7 +829,7 @@ const app = createApp({
           output_dir: stripQuotes(trOutDir.value),
           overwrite: trForm.overwrite,
         });
-        attachTask(res.task_id);
+        await onTaskSubmitted(res.task_id);
       } catch (err) {
         toast(err.message, "err");
       }
@@ -774,7 +947,7 @@ const app = createApp({
           resume: tlForm.resume,
           gguf_path: tlForm.gguf_path.trim(),
         });
-        attachTask(res.task_id);
+        await onTaskSubmitted(res.task_id);
       } catch (err) {
         toast(err.message, "err");
       }
@@ -863,6 +1036,10 @@ const app = createApp({
       () => tasks.value.filter((t) => t.status === "running").length
     );
 
+    const queuedTaskCount = computed(
+      () => tasks.value.filter((t) => t.status === "queued").length
+    );
+
     function upsertTask(snap) {
       const idx = tasks.value.findIndex((t) => t.task_id === snap.task_id);
       if (idx >= 0) {
@@ -872,21 +1049,55 @@ const app = createApp({
       }
     }
 
-    async function loadTaskHistory() {
+    async function loadTaskHistory({ preserveActive = true } = {}) {
       try {
         const data = await api.listTasks();
         tasks.value = data.tasks || [];
         if (tasks.value.length) {
           if (!selectedTaskId.value) selectedTaskId.value = tasks.value[0].task_id;
           const running = tasks.value.find((t) => t.status === "running");
-          if (running) {
+          const queued = tasks.value.find((t) => t.status === "queued");
+          if (running && (!preserveActive || !activeES || activeTaskId.value !== running.task_id)) {
             attachTask(running.task_id);
+          } else if (!running && queued && !activeES) {
+            attachTask(queued.task_id);
           } else if (!activeTaskId.value) {
             activeTaskId.value = tasks.value[0].task_id;
           }
         }
       } catch {
         // Ignore on initial boot
+      }
+    }
+
+    async function syncQueueAndAttach(fallbackTaskId = null) {
+      const data = await api.listTasks().catch(() => ({ tasks: [] }));
+      if (data.tasks) tasks.value = data.tasks;
+      const running = tasks.value.find((t) => t.status === "running");
+      const queued = tasks.value.find((t) => t.status === "queued");
+      const targetId = running?.task_id || queued?.task_id || fallbackTaskId;
+      if (targetId && (!activeES || activeTaskId.value !== targetId)) {
+        attachTask(targetId);
+      }
+    }
+
+    async function onTaskSubmitted(taskId) {
+      const alreadyRunning = runningTaskCount.value > 0 && activeES !== null;
+      await syncQueueAndAttach(taskId);
+      if (alreadyRunning && activeTaskId.value !== taskId) {
+        toast(`已加入任务队列（当前共 ${queuedTaskCount.value} 个排队）`, "info");
+      }
+    }
+
+    async function cancelQueuedTasks() {
+      try {
+        const res = await api.cancelQueuedTasks();
+        if (res.cancelled_count > 0) {
+          toast(`已清空 ${res.cancelled_count} 个排队中的任务`, "info");
+          await loadTaskHistory({ preserveActive: true });
+        }
+      } catch (err) {
+        toast(err.message, "err");
       }
     }
 
@@ -944,7 +1155,7 @@ const app = createApp({
         }
       });
 
-      es.addEventListener("done", (ev) => {
+      es.addEventListener("done", async (ev) => {
         const snap = JSON.parse(ev.data);
         upsertTask(snap);
         es.close();
@@ -959,6 +1170,8 @@ const app = createApp({
         } else if (snap.status === "cancelled") {
           toast("任务已停止", "info");
         }
+        // Automatically follow the next queued/running task in FIFO batch!
+        setTimeout(() => syncQueueAndAttach(), 250);
       });
     }
 
@@ -967,7 +1180,8 @@ const app = createApp({
       if (!tid) return;
       try {
         await api.cancelTask(tid);
-        toast("已发送停止信号", "info");
+        toast("已发送停止/取消信号", "info");
+        await loadTaskHistory({ preserveActive: true });
       } catch (err) {
         toast(err.message, "err");
       }
@@ -1139,6 +1353,7 @@ const app = createApp({
       focusSettingField,
 
       // View 1: Pipeline & Split
+      pipelineMode,
       splitSource,
       splitOutDir,
       suggestedOutDir,
@@ -1166,6 +1381,22 @@ const app = createApp({
       runPipeline,
       transcribeSummary,
       translateSummary,
+      batchItems,
+      batchProbing,
+      batchSubmitting,
+      batchShowPaste,
+      batchPasteText,
+      readyBatchItems,
+      missingChapterBatchCount,
+      batchTotalTracks,
+      addBatchPaths,
+      applyBatchPaste,
+      useSingleTrackChapter,
+      useSingleTrackForAllMissing,
+      parseBatchItemChapters,
+      removeBatchItem,
+      clearBatchItems,
+      runBatch,
 
       // View 2: Transcribe
       trInputs,
@@ -1211,10 +1442,12 @@ const app = createApp({
       selectedTask,
       selectedTaskId,
       runningTaskCount,
+      queuedTaskCount,
       logFilter,
       filteredLogs,
       cacheHitPct,
       cancelActiveTask,
+      cancelQueuedTasks,
       handoffToTranscribe,
       handoffToTranslate,
       handoffToMerge,

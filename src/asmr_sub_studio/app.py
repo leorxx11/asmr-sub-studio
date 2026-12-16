@@ -42,6 +42,7 @@ from asmr_sub_studio.core.chapters import (
 )
 from asmr_sub_studio.core.transcriber import (
     TranscribeRequest,
+    collect_media_files,
     get_transcriber_backend,
     resolve_transcribe_model_path,
 )
@@ -66,6 +67,10 @@ class SettingsUpdatePayload(BaseModel):
 
 class ProbeMediaPayload(BaseModel):
     path: str
+
+
+class ProbeBatchPayload(BaseModel):
+    paths: list[str]
 
 
 class ParseChaptersPayload(BaseModel):
@@ -155,6 +160,35 @@ class PipelineStartPayload(BaseModel):
     output_dir: str = ""
     chapters: list[ChapterItemPayload]
     media_tags: dict[str, str] = Field(default_factory=dict)
+    transcribe_backend: str = Field(default_factory=default_transcribe_backend)
+    transcribe_model_preset: str = "whisper_ja"
+    transcribe_custom_model: str = ""
+    transcribe_mode: str = "gpu_standard"
+    translate_engine: str = "deepseek"
+    translate_base_url: str = "https://api.deepseek.com/v1"
+    translate_model: str = "deepseek-flash"
+    new_api_key: str | None = None
+    custom_system_prompt: str = ""
+    glossary: str = ""
+    enable_thinking: bool = False
+    full_track_context: bool = True
+    batch_size: int = 15
+    context_size: int = 6
+    output_style: str = "zh_only"
+    formats: list[str] = Field(default_factory=lambda: ["vtt"])
+    llama_auto_stop: bool = True
+
+
+class BatchPipelineItem(BaseModel):
+    source_path: str
+    output_dir: str = ""
+    chapters: list[ChapterItemPayload]
+    media_tags: dict[str, str] = Field(default_factory=dict)
+
+
+class BatchPipelinePayload(BaseModel):
+    mode: str = "pipeline"  # pipeline | split
+    items: list[BatchPipelineItem]
     transcribe_backend: str = Field(default_factory=default_transcribe_backend)
     transcribe_model_preset: str = "whisper_ja"
     transcribe_custom_model: str = ""
@@ -455,6 +489,46 @@ def create_app() -> FastAPI:
             "suggested_output_dir": str(suggested_dir),
         }
 
+    @app.post("/api/chapters/probe-batch")
+    def probe_chapters_batch_api(payload: ProbeBatchPayload):
+        raw_paths = [Path(x.strip().strip('"')) for x in payload.paths if x.strip()]
+        media_files = collect_media_files([p for p in raw_paths if p.exists()])
+        if not media_files:
+            raise HTTPException(status_code=400, detail="未找到可处理的音视频文件。")
+        s = load_settings()
+        ffprobe = Path(s.resolved_ffprobe()) if s.resolved_ffprobe() else Path()
+        items: list[dict[str, Any]] = []
+        for p in media_files[:100]:
+            try:
+                dur_ms, chs, tags = probe_media_info(p, ffprobe)
+                suggested_dir = resolve_default_split_dir(p, s.default_library_dir)
+                items.append(
+                    {
+                        "path": str(p),
+                        "name": p.name,
+                        "duration_ms": dur_ms,
+                        "duration_str": format_hms_ms(dur_ms) if dur_ms else "",
+                        "chapters": [c.to_dict() for c in chs],
+                        "tags": tags,
+                        "suggested_output_dir": str(suggested_dir),
+                        "error": "",
+                    }
+                )
+            except Exception as exc:
+                items.append(
+                    {
+                        "path": str(p),
+                        "name": p.name,
+                        "duration_ms": None,
+                        "duration_str": "",
+                        "chapters": [],
+                        "tags": {},
+                        "suggested_output_dir": "",
+                        "error": str(exc),
+                    }
+                )
+        return {"items": items}
+
     @app.post("/api/chapters/parse")
     def parse_chapters_api(payload: ParseChaptersPayload):
         chs = parse_chapters_text(payload.text, total_duration_ms=payload.total_duration_ms)
@@ -639,8 +713,6 @@ def create_app() -> FastAPI:
         api_key = (payload.new_api_key or "").strip() or s.effective_api_key()
         if payload.engine == "deepseek" and not api_key:
             raise HTTPException(status_code=400, detail="请先在「环境设置」或本页填写 DeepSeek API Key。")
-        if payload.engine == "sakura_local" and task_manager.has_running("transcribe"):
-            raise HTTPException(status_code=409, detail="当前有转录任务正在使用 GPU，请等转录完成后再启动本地 Sakura 模型。")
 
         ffprobe = Path(s.resolved_ffprobe()) if s.resolved_ffprobe() else None
         llama_exe = Path(s.resolved_llama_server()) if s.resolved_llama_server() else Path()
@@ -914,6 +986,96 @@ def create_app() -> FastAPI:
         rec = task_manager.start("pipeline", f"一条龙处理：{src.name}", _work)
         return {"task_id": rec.task_id, "output_dir": str(out_dir)}
 
+    @app.post("/api/pipeline/batch")
+    def start_batch_pipeline_api(payload: BatchPipelinePayload):
+        if not payload.items:
+            raise HTTPException(status_code=400, detail="批量任务列表不能为空。")
+        mode = payload.mode if payload.mode in ("pipeline", "split") else "pipeline"
+        s = load_settings()
+        ffmpeg = Path(s.resolved_ffmpeg()) if s.resolved_ffmpeg() else Path()
+        if not ffmpeg.exists():
+            raise HTTPException(status_code=400, detail="未检测到 ffmpeg，请在「环境设置」配置路径或安装 ffmpeg。")
+        api_key = (payload.new_api_key or "").strip() or s.effective_api_key()
+        if mode == "pipeline" and payload.translate_engine == "deepseek" and not api_key:
+            raise HTTPException(status_code=400, detail="请先配置 DeepSeek API Key。")
+
+        validated: list[tuple[Path, Path, list[Chapter], dict[str, str]]] = []
+        for idx, item in enumerate(payload.items, start=1):
+            src = Path(item.source_path.strip().strip('"'))
+            if not src.exists():
+                raise HTTPException(status_code=400, detail=f"第 {idx} 项源文件不存在：{src}")
+            if not item.chapters:
+                raise HTTPException(status_code=400, detail=f"第 {idx} 项（{src.name}）没有有效章节。")
+            out_dir = (
+                Path(item.output_dir.strip())
+                if item.output_dir.strip()
+                else resolve_default_split_dir(src, s.default_library_dir)
+            )
+            chs = [Chapter(c.index, c.start_ms, c.end_ms, c.title) for c in item.chapters]
+            validated.append((src, out_dir, chs, item.media_tags))
+
+        task_ids: list[str] = []
+        for src, out_dir, chs, m_tags in validated:
+            if mode == "split":
+                def _make_split_fn(
+                    _src: Path = src,
+                    _out_dir: Path = out_dir,
+                    _chs: list[Chapter] = chs,
+                    _tags: dict[str, str] = m_tags,
+                ):
+                    def _work(task_rec: TaskRecord) -> dict[str, Any]:
+                        task_rec.add_log(f"开始无损拆分 {_src.name} → {_out_dir}", "info")
+                        files, manifest = split_media_by_chapters(
+                            media_path=_src,
+                            chapters=_chs,
+                            out_dir=_out_dir,
+                            ffmpeg_exe=ffmpeg,
+                            media_tags=_tags,
+                            log_cb=task_rec.add_log,
+                            progress_cb=lambda cur, tot: task_rec.set_progress(
+                                cur, tot, detail=f"已拆分 {cur}/{tot} 轨"
+                            ),
+                            stop_event=task_rec.stop_event,
+                        )
+                        task_rec.add_log(f"✔ 无损拆分完成：共 {len(files)} 轨（清单 {manifest.name}）", "ok")
+                        return {"outputs": files, "output_dir": _out_dir}
+
+                    return _work
+
+                rec = task_manager.start("split", f"无损分轨：{src.name}", _make_split_fn())
+                task_ids.append(rec.task_id)
+            else:
+                sub_payload = PipelineStartPayload(
+                    source_path=str(src),
+                    output_dir=str(out_dir),
+                    chapters=[
+                        ChapterItemPayload(index=c.index, start_ms=c.start_ms, end_ms=c.end_ms, title=c.title)
+                        for c in chs
+                    ],
+                    media_tags=m_tags,
+                    transcribe_backend=payload.transcribe_backend,
+                    transcribe_model_preset=payload.transcribe_model_preset,
+                    transcribe_custom_model=payload.transcribe_custom_model,
+                    transcribe_mode=payload.transcribe_mode,
+                    translate_engine=payload.translate_engine,
+                    translate_base_url=payload.translate_base_url,
+                    translate_model=payload.translate_model,
+                    new_api_key=payload.new_api_key,
+                    custom_system_prompt=payload.custom_system_prompt,
+                    glossary=payload.glossary,
+                    enable_thinking=payload.enable_thinking,
+                    full_track_context=payload.full_track_context,
+                    batch_size=payload.batch_size,
+                    context_size=payload.context_size,
+                    output_style=payload.output_style,
+                    formats=payload.formats,
+                    llama_auto_stop=payload.llama_auto_stop,
+                )
+                res = start_pipeline_api(sub_payload)
+                task_ids.append(res["task_id"])
+
+        return {"task_ids": task_ids, "count": len(task_ids)}
+
     # ------------------------------------------------------------------
     # Tasks & SSE Streaming
     # ------------------------------------------------------------------
@@ -921,12 +1083,16 @@ def create_app() -> FastAPI:
     def list_tasks_api():
         return {"tasks": task_manager.list_recent()}
 
+    @app.post("/api/tasks/cancel-queued")
+    def cancel_queued_tasks_api():
+        return {"cancelled_count": task_manager.cancel_queued()}
+
     @app.get("/api/tasks/{task_id}")
     def get_task_api(task_id: str):
         rec = task_manager.get(task_id)
         if not rec:
             raise HTTPException(status_code=404, detail="Task not found")
-        return rec.snapshot()
+        return rec.snapshot(queue_position=task_manager.queue_position(task_id))
 
     @app.post("/api/tasks/{task_id}/cancel")
     def cancel_task_api(task_id: str):
@@ -943,9 +1109,9 @@ def create_app() -> FastAPI:
 
         async def _gen():
             try:
-                snap = rec.snapshot()
+                snap = rec.snapshot(queue_position=task_manager.queue_position(task_id))
                 yield f"event: snapshot\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
-                if snap["status"] != "running":
+                if snap["status"] not in ("queued", "running"):
                     return
                 while True:
                     try:
@@ -955,7 +1121,7 @@ def create_app() -> FastAPI:
                             return
                     except queue.Empty:
                         yield ": keepalive\n\n"
-                        if rec.status != "running":
+                        if rec.status not in ("queued", "running"):
                             yield f"event: done\ndata: {json.dumps(rec.snapshot(), ensure_ascii=False)}\n\n"
                             return
             finally:

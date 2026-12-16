@@ -356,6 +356,7 @@ html, body {
 .status-dot.ok { background: var(--ok); }
 .status-dot.warn { background: var(--warn); }
 .status-dot.err { background: var(--err); }
+.status-dot.queued { background: var(--text-tertiary); border: 1.5px solid var(--border-strong); }
 .status-dot.running {
   background: var(--accent-text);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -1252,6 +1253,67 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Batch Submission Queue */
+.batch-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.batch-item {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.batch-item:last-child { border-bottom: none; }
+.batch-item.dimmed { opacity: 0.48; }
+
+.batch-item-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  transition: background 0.1s;
+}
+.batch-item-row:hover { background: var(--bg-subtle); }
+
+.batch-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batch-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.batch-item-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.batch-item-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+}
+
+.batch-item-expand {
+  padding: 10px 14px 12px 38px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 /* ==========================================================================
