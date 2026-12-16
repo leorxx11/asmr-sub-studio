@@ -120,7 +120,7 @@
           </button>
         </header>
 
-        <main class="workspace-scroll">
+        <main class="workspace-scroll" :class="{ 'dock-open': dockExpanded }">
           <!-- ============================================================
                VIEW 1: ONE-CLICK PIPELINE & CHAPTER SPLIT
                ============================================================ -->
@@ -1728,9 +1728,24 @@
         </main>
 
         <!-- ==============================================================
-             COLLAPSIBLE BOTTOM TASK DOCK (Always shows live top progress line)
+             COLLAPSIBLE & DRAGGABLE OVERLAY BOTTOM TASK DOCK
              ============================================================== -->
-        <section class="task-dock" :class="dockExpanded ? 'expanded' : 'collapsed'">
+        <section
+          class="task-dock"
+          :class="[dockExpanded ? 'expanded' : 'collapsed', { resizing: dockResizing }]"
+          :style="dockExpanded ? { height: dockHeight + 'px' } : null"
+        >
+          <!-- Top Drag Handle (drag vertically to resize; overlays workspace content; dblclick resets) -->
+          <div
+            class="dock-resize-handle"
+            title="上下拖动调节控制台高度（最低 180px · 双击重置默认高度）"
+            @pointerdown="startDockResize"
+            @click.stop
+            @dblclick.stop="resetDockHeight"
+          >
+            <span class="dock-resize-grip"></span>
+          </div>
+
           <!-- Persistent hairline progress bar along top edge (visible even when collapsed) -->
           <div v-if="activeTask && (activeTask.status === 'running' || activeTask.percent > 0)" class="dock-top-progress">
             <div
@@ -1808,6 +1823,13 @@
                 @click="selectedTaskId = activeTask.task_id; switchView('tasks')"
               >
                 详情
+              </button>
+              <button
+                class="icon-btn"
+                :title="isDockMaximized ? '还原默认高度' : '放大控制台覆盖查看'"
+                @click="toggleDockMaximize"
+              >
+                <l-icon :name="isDockMaximized ? 'Minimize2' : 'Maximize2'" :size="13"></l-icon>
               </button>
               <button class="icon-btn" :title="dockExpanded ? '收起控制台' : '展开控制台'" @click="dockExpanded = !dockExpanded">
                 <l-icon :name="dockExpanded ? 'ChevronDown' : 'ChevronUp'" :size="14"></l-icon>

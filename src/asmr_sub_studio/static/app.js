@@ -47,10 +47,96 @@ const app = createApp({
     const theme = ref(localStorage.getItem("asmr-studio-theme") || "dark");
     const cmdOpen = ref(false);
     const dockExpanded = ref(false);
+    const MIN_DOCK_HEIGHT = 180;
+    const DEFAULT_DOCK_HEIGHT = 274;
+    const DOCK_HEIGHT_KEY = "asmr-studio-dock-height";
+
+    function clampDockHeight(h) {
+      const maxH = Math.max(MIN_DOCK_HEIGHT + 40, window.innerHeight - 56);
+      return Math.round(Math.min(maxH, Math.max(MIN_DOCK_HEIGHT, h)));
+    }
+
+    function loadSavedDockHeight() {
+      const raw = Number(localStorage.getItem(DOCK_HEIGHT_KEY));
+      return Number.isFinite(raw) && raw >= MIN_DOCK_HEIGHT
+        ? clampDockHeight(raw)
+        : DEFAULT_DOCK_HEIGHT;
+    }
+
+    const dockHeight = ref(loadSavedDockHeight());
+    const dockResizing = ref(false);
     const dockLogEl = ref(null);
     const toasts = ref([]);
     const saveState = ref("idle"); // idle | saving | saved
     let hydrated = false;
+
+    const isDockMaximized = computed(
+      () => dockExpanded.value && dockHeight.value >= Math.round(window.innerHeight * 0.62)
+    );
+
+    function startDockResize(e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const startY = e.clientY;
+      const wasCollapsed = !dockExpanded.value;
+      const startH = dockExpanded.value ? dockHeight.value : 42;
+      dockResizing.value = true;
+      document.body.style.cursor = "ns-resize";
+      document.body.style.userSelect = "none";
+
+      const onMove = (ev) => {
+        const rawH = startH + (startY - ev.clientY);
+        if (wasCollapsed && !dockExpanded.value) {
+          if (rawH > 72) {
+            dockExpanded.value = true;
+            dockHeight.value = clampDockHeight(rawH);
+          }
+          return;
+        }
+        if (dockExpanded.value) {
+          dockHeight.value = clampDockHeight(rawH);
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        dockResizing.value = false;
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        if (dockExpanded.value) {
+          localStorage.setItem(DOCK_HEIGHT_KEY, String(dockHeight.value));
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    }
+
+    function resetDockHeight() {
+      dockExpanded.value = true;
+      dockHeight.value = clampDockHeight(DEFAULT_DOCK_HEIGHT);
+      localStorage.setItem(DOCK_HEIGHT_KEY, String(dockHeight.value));
+    }
+
+    function toggleDockMaximize() {
+      if (!dockExpanded.value) {
+        dockExpanded.value = true;
+        dockHeight.value = clampDockHeight(Math.round(window.innerHeight * 0.72));
+      } else if (isDockMaximized.value) {
+        dockHeight.value = clampDockHeight(DEFAULT_DOCK_HEIGHT);
+      } else {
+        dockHeight.value = clampDockHeight(Math.round(window.innerHeight * 0.72));
+      }
+      localStorage.setItem(DOCK_HEIGHT_KEY, String(dockHeight.value));
+    }
+
+    function onWindowResize() {
+      dockHeight.value = clampDockHeight(dockHeight.value);
+    }
 
     function applyTheme(t) {
       theme.value = t;
@@ -1322,10 +1408,12 @@ const app = createApp({
       loadSettings();
       loadTaskHistory();
       window.addEventListener("keydown", onGlobalKeydown);
+      window.addEventListener("resize", onWindowResize);
     });
 
     onBeforeUnmount(() => {
       window.removeEventListener("keydown", onGlobalKeydown);
+      window.removeEventListener("resize", onWindowResize);
       if (activeES) activeES.close();
     });
 
@@ -1336,6 +1424,12 @@ const app = createApp({
       theme,
       cmdOpen,
       dockExpanded,
+      dockHeight,
+      dockResizing,
+      isDockMaximized,
+      startDockResize,
+      resetDockHeight,
+      toggleDockMaximize,
       dockLogEl,
       toasts,
       saveState,
