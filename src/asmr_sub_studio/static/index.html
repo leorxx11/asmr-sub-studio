@@ -1546,7 +1546,7 @@
                         {{ channelLogs(selectedTask, taskLeftChannel, logFilter).length }} 行
                       </span>
                     </div>
-                    <div class="log-terminal">
+                    <div ref="taskLeftLogEl" class="log-terminal">
                       <div
                         v-for="(entry, i) in channelLogs(selectedTask, taskLeftChannel, logFilter)"
                         :key="i"
@@ -1571,7 +1571,7 @@
                         {{ channelLogs(selectedTask, taskRightChannel, logFilter).length }} 行
                       </span>
                     </div>
-                    <div class="log-terminal">
+                    <div ref="taskRightLogEl" class="log-terminal">
                       <div
                         v-for="(entry, i) in channelLogs(selectedTask, taskRightChannel, logFilter)"
                         :key="i"
@@ -1585,7 +1585,7 @@
                   </div>
                 </div>
 
-                <div v-else class="log-terminal" style="height: 300px;">
+                <div v-else ref="taskLogEl" class="log-terminal" style="height: 300px;">
                   <div
                     v-for="(entry, i) in channelLogs(selectedTask, taskLogChannel, logFilter)"
                     :key="i"

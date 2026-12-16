@@ -68,6 +68,9 @@ const app = createApp({
     const dockLogEl = ref(null);
     const dockLeftLogEl = ref(null);
     const dockRightLogEl = ref(null);
+    const taskLogEl = ref(null);
+    const taskLeftLogEl = ref(null);
+    const taskRightLogEl = ref(null);
 
     // Stage-selectable & Split-Pane Log Controls (shared cleanly between Dock and Tasks View)
     const dockLogChannel = ref("all"); // all | split | transcribe | translate
@@ -1206,19 +1209,61 @@ const app = createApp({
       }
     }
 
-    function scrollElIfAtBottom(el) {
+    function scrollElIfAtBottom(el, force = false) {
       if (!el) return;
+      if (force) {
+        el.scrollTop = el.scrollHeight;
+        return;
+      }
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
       if (atBottom) el.scrollTop = el.scrollHeight;
     }
 
-    function scrollDockLogs() {
+    function scrollDockLogs(force = false) {
       nextTick(() => {
-        scrollElIfAtBottom(dockLogEl.value);
-        scrollElIfAtBottom(dockLeftLogEl.value);
-        scrollElIfAtBottom(dockRightLogEl.value);
+        scrollElIfAtBottom(dockLogEl.value, force);
+        scrollElIfAtBottom(dockLeftLogEl.value, force);
+        scrollElIfAtBottom(dockRightLogEl.value, force);
+        if (force) {
+          requestAnimationFrame(() => {
+            scrollElIfAtBottom(dockLogEl.value, true);
+            scrollElIfAtBottom(dockLeftLogEl.value, true);
+            scrollElIfAtBottom(dockRightLogEl.value, true);
+          });
+        }
       });
     }
+
+    function scrollTaskLogs(force = false) {
+      nextTick(() => {
+        scrollElIfAtBottom(taskLogEl.value, force);
+        scrollElIfAtBottom(taskLeftLogEl.value, force);
+        scrollElIfAtBottom(taskRightLogEl.value, force);
+        if (force) {
+          requestAnimationFrame(() => {
+            scrollElIfAtBottom(taskLogEl.value, true);
+            scrollElIfAtBottom(taskLeftLogEl.value, true);
+            scrollElIfAtBottom(taskRightLogEl.value, true);
+          });
+        }
+      });
+    }
+
+    watch(dockExpanded, (open) => {
+      if (open) scrollDockLogs(true);
+    });
+
+    watch([dockSplitMode, dockLogChannel, dockLeftChannel, dockRightChannel], () => {
+      if (dockExpanded.value) scrollDockLogs(true);
+    });
+
+    watch([selectedTaskId, taskSplitMode, taskLogChannel, taskLeftChannel, taskRightChannel, logFilter], () => {
+      if (activeView.value === "tasks") scrollTaskLogs(true);
+    });
+
+    watch(activeView, (v) => {
+      if (v === "tasks") scrollTaskLogs(true);
+    });
 
     function classifyLogChannel(entry) {
       if (entry?.channel) return entry.channel;
@@ -1298,7 +1343,7 @@ const app = createApp({
       dockSplitMode.value = false;
       dockSplitUserToggled.value = true;
       dockLogChannel.value = dockLogChannel.value === stage ? "all" : stage;
-      scrollDockLogs();
+      scrollDockLogs(true);
     }
 
     function toggleDockSplit() {
@@ -1307,7 +1352,7 @@ const app = createApp({
       if (dockSplitMode.value) {
         dockExpanded.value = true;
       }
-      scrollDockLogs();
+      scrollDockLogs(true);
     }
 
     function selectTaskStage(stage) {
@@ -1350,7 +1395,8 @@ const app = createApp({
         const snap = JSON.parse(ev.data);
         upsertTask(snap);
         maybeAutoEnableSplit(snap);
-        scrollDockLogs();
+        scrollDockLogs(true);
+        if (activeView.value === "tasks") scrollTaskLogs(true);
       });
 
       es.addEventListener("log", (ev) => {
@@ -1366,7 +1412,8 @@ const app = createApp({
             }
           }
         }
-        scrollDockLogs();
+        scrollDockLogs(false);
+        if (activeView.value === "tasks") scrollTaskLogs(false);
       });
 
       es.addEventListener("progress", (ev) => {
@@ -1576,6 +1623,9 @@ const app = createApp({
       dockLogEl,
       dockLeftLogEl,
       dockRightLogEl,
+      taskLogEl,
+      taskLeftLogEl,
+      taskRightLogEl,
       dockLogChannel,
       dockSplitMode,
       dockLeftChannel,
