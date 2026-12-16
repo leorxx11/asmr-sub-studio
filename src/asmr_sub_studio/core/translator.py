@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -14,8 +15,14 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover
+    httpx = None  # type: ignore[assignment]
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -243,6 +250,25 @@ def _is_local_url(url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+_HTTP_CLIENTS: dict[bool, Any] = {}
+_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _get_httpx_client(local: bool):
+    if httpx is None:
+        return None
+    with _HTTP_CLIENT_LOCK:
+        client = _HTTP_CLIENTS.get(local)
+        if client is None or client.is_closed:
+            client = httpx.Client(
+                trust_env=not local,
+                limits=httpx.Limits(max_keepalive_connections=8, max_connections=16, keepalive_expiry=60.0),
+                follow_redirects=True,
+            )
+            _HTTP_CLIENTS[local] = client
+        return client
+
+
 def http_json(
     url: str,
     payload: dict | None = None,
@@ -253,12 +279,45 @@ def http_json(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    local = _is_local_url(url)
+    client = _get_httpx_client(local)
+    if client is not None:
+        method = "POST" if payload is not None else "GET"
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        for attempt in range(2):
+            try:
+                resp = client.request(
+                    method,
+                    url,
+                    content=body_bytes,
+                    headers=headers,
+                    timeout=timeout,
+                )
+                if resp.status_code >= 400:
+                    raise HTTPError(
+                        url,
+                        resp.status_code,
+                        resp.reason_phrase or f"HTTP {resp.status_code}",
+                        dict(resp.headers),  # type: ignore[arg-type]
+                        io.BytesIO(resp.content),
+                    )
+                raw = resp.content.decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+            except HTTPError:
+                raise
+            except httpx.RemoteProtocolError as exc:
+                # Stale keep-alive socket closed by upstream: retry once seamlessly
+                if attempt == 0:
+                    continue
+                raise URLError(str(exc)) from exc
+            except httpx.HTTPError as exc:
+                raise URLError(str(exc)) from exc
+
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
-
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        if _is_local_url(url)
+        if local
         else urllib.request.build_opener()
     )
     with opener.open(req, timeout=timeout) as resp:
@@ -490,8 +549,11 @@ class SubtitleTranslator:
         self._json_mode_supported = True
         self._thinking_param_supported = True
         self._full_track_text = ""
+        self._work_metadata = ""
+        self._current_track_label = ""
         self._media_metadata = ""
         self._last_fail_reason = ""
+        self._last_call_usage: dict[str, int] = {}
         self.usage_stats: dict[str, int] = {
             "api_calls": 0,
             "prompt_tokens": 0,
@@ -516,6 +578,7 @@ class SubtitleTranslator:
 
     def _record_usage(self, resp: dict) -> None:
         self.usage_stats["api_calls"] += 1
+        self._last_call_usage = {}
         usage = resp.get("usage")
         if not isinstance(usage, dict):
             return
@@ -528,6 +591,7 @@ class SubtitleTranslator:
         rt = 0
         if isinstance(usage.get("completion_tokens_details"), dict):
             rt = int(usage["completion_tokens_details"].get("reasoning_tokens") or 0)
+        self._last_call_usage = {"prompt_tokens": pt, "cache_hit_tokens": hit, "completion_tokens": ct}
         self.usage_stats["prompt_tokens"] += pt
         self.usage_stats["completion_tokens"] += ct
         self.usage_stats["reasoning_tokens"] += rt
@@ -597,15 +661,16 @@ class SubtitleTranslator:
         msg = ch.get("message") or {}
         return str(msg.get("content") or ""), str(ch.get("finish_reason") or "")
 
-    def _collect_media_metadata(self, input_path: Path) -> str:
-        lines: list[str] = [f"当前字幕文件名：{input_path.name}"]
+    def _collect_work_metadata(self, input_path: Path) -> str:
+        """Collect work-level metadata that stays 100% byte-identical across all tracks of a work."""
+        lines: list[str] = []
         manifest_path = input_path.parent / "chapters.json"
         if manifest_path.exists():
             try:
                 mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
                 tags = mdata.get("tags")
                 if isinstance(tags, dict) and tags:
-                    lines.append("媒体标签：" + json.dumps(tags, ensure_ascii=False))
+                    lines.append("媒体标签：" + json.dumps(tags, ensure_ascii=False, sort_keys=True))
                 ch_lines = []
                 for rec in (mdata.get("chapters") or [])[:80]:
                     s_ms = int(rec.get("start_ms") or 0)
@@ -650,7 +715,7 @@ class SubtitleTranslator:
                                 and str(v).strip()
                             }
                             if useful:
-                                lines.append("媒体标签：" + json.dumps(useful, ensure_ascii=False))
+                                lines.append("媒体标签：" + json.dumps(useful, ensure_ascii=False, sort_keys=True))
                             ch_lines = []
                             for ch in (info.get("chapters") or [])[:80]:
                                 t = str(
@@ -663,7 +728,7 @@ class SubtitleTranslator:
                                     ch_lines.append(f"[{format_srt_ms(s_ms)[:8]}] {t}")
                             if ch_lines:
                                 lines.append("文件内置章节：\n" + "\n".join(ch_lines))
-                            if len(lines) > 1:
+                            if lines:
                                 return "\n".join(lines)
                     except Exception:
                         pass
@@ -671,6 +736,14 @@ class SubtitleTranslator:
         return "\n".join(lines)
 
     def _build_general_system_prompt(self) -> str:
+        """Build system prompt strictly ordered from most-static to most-dynamic for DeepSeek prefix caching.
+
+        Prefix stability hierarchy:
+        1. base_prompt         (identical across ALL works & tracks)
+        2. glossary            (identical across ALL works & tracks)
+        3. _work_metadata      (identical across ALL tracks of the same work)
+        4. _current_track_label + _full_track_text (identical across all batches of one track)
+        """
         base_prompt = self.custom_system_prompt or DEFAULT_GENERAL_PROMPTS["asmr_acg"]
         if "translations" not in base_prompt.lower() or "json" not in base_prompt.lower():
             base_prompt += (
@@ -679,18 +752,23 @@ class SubtitleTranslator:
                 "键名必须与输入编号 1..N 完全一一对应，不可合并、拆分或遗漏。"
             )
         parts = [base_prompt]
-        if self._media_metadata:
-            parts.append(
-                "【媒体元数据（供自行推断作品背景、角色官方译名、当前所处章节与语境，切勿直接输出元数据）】\n"
-                + self._media_metadata
-            )
         if self.glossary:
             parts.append(f"【术语表 / 作品背景与偏好译词】\n{self.glossary}")
-        if self._full_track_text:
+        if self._work_metadata:
             parts.append(
+                "【作品元数据（供自行推断作品背景、角色官方译名与全局章节，切勿直接输出元数据）】\n"
+                + self._work_metadata
+            )
+        track_tail: list[str] = []
+        if self._current_track_label:
+            track_tail.append(self._current_track_label)
+        if self._full_track_text:
+            track_tail.append(
                 "【本音轨完整日文原文（仅作全局剧情与前后呼应参考，切勿整篇重复翻译，每次只需翻译 user 消息中指定的当前批次）】\n"
                 + self._full_track_text
             )
+        if track_tail:
+            parts.append("\n\n".join(track_tail))
         return "\n\n".join(parts)
 
     def _translate_batch_sakura(
@@ -888,24 +966,31 @@ class SubtitleTranslator:
         if total == 0:
             raise ValueError(f"No valid subtitle entries found in {input_path.name}")
 
+        self._work_metadata = ""
+        self._current_track_label = ""
         self._media_metadata = ""
         has_meta = False
         if self.prompt_mode == "general_json":
-            self._media_metadata = self._collect_media_metadata(input_path)
-            has_meta = "\n" in self._media_metadata
+            self._work_metadata = self._collect_work_metadata(input_path)
+            self._current_track_label = f"当前音轨文件：{input_path.name}"
+            self._media_metadata = self._work_metadata
+            has_meta = bool(self._work_metadata)
 
         self._full_track_text = ""
         ctx_tag = ""
         if self.prompt_mode == "general_json" and self.full_track_context:
-            total_chars = sum(len(e.text) for e in entries)
-            if total_chars <= 35000:
-                self._full_track_text = "\n".join(
-                    f"{idx}: {e.text.replace(chr(10), ' ').strip()}" for idx, e in enumerate(entries, start=1)
-                )
-                ctx_tag = f" · 全轨缓存 {total_chars:,} 字"
+            if total <= self.batch_size:
+                ctx_tag = " · 单批直译（免重复前缀）"
             else:
-                ctx_tag = " · 滑动窗口上下文"
-                self._log(f"  ├ 全文较长（{total_chars:,} 字 > 35,000），回退为滑动窗口上下文", "warn")
+                total_chars = sum(len(e.text) for e in entries)
+                if total_chars <= 35000:
+                    self._full_track_text = "\n".join(
+                        f"{idx}: {e.text.replace(chr(10), ' ').strip()}" for idx, e in enumerate(entries, start=1)
+                    )
+                    ctx_tag = f" · 全轨缓存 {total_chars:,} 字"
+                else:
+                    ctx_tag = " · 滑动窗口上下文"
+                    self._log(f"  ├ 全文较长（{total_chars:,} 字 > 35,000），回退为滑动窗口上下文", "warn")
 
         ckpt_path = Path(f"{output_base}.progress.json")
         done_map: dict[int, str] = {}
@@ -933,6 +1018,7 @@ class SubtitleTranslator:
         if self.progress_cb:
             self.progress_cb(len(done_map), total, 0.0, dict(self.usage_stats))
 
+        batch_no = 0
         i = 0
         while i < total:
             if self.stop_event.is_set():
@@ -941,6 +1027,7 @@ class SubtitleTranslator:
                 i += 1
                 continue
 
+            batch_no += 1
             batch_indices: list[int] = []
             while i < total and len(batch_indices) < self.batch_size and i not in done_map:
                 batch_indices.append(i)
@@ -981,8 +1068,17 @@ class SubtitleTranslator:
             if self.progress_cb:
                 self.progress_cb(done_cnt, total, eta, dict(self.usage_stats))
 
+            cache_tag = ""
+            if self.prompt_mode == "general_json" and self._last_call_usage.get("prompt_tokens", 0) > 0:
+                pt = self._last_call_usage["prompt_tokens"]
+                hit = self._last_call_usage.get("cache_hit_tokens", 0)
+                if hit > 0:
+                    cache_tag = f" · 缓存 {hit * 100.0 / pt:.0f}%"
+                else:
+                    cache_tag = " · 冷启动" if batch_no == 1 else " · 未命中"
+
             self._log(
-                f"  ├ [{done_cnt}/{total} · {done_cnt * 100 / total:4.1f}% · 约剩 {eta:.0f}s] "
+                f"  ├ [{done_cnt}/{total} · {done_cnt * 100 / total:4.1f}% · 约剩 {eta:.0f}s{cache_tag}] "
                 f"{batch_ja[0][:22]} → {batch_zh[0][:28]}",
                 "log",
             )
